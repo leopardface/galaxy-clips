@@ -931,6 +931,25 @@ impl App {
             self.art.hero(ui,&name,gallery::hero_rect(rect,panel.min));
             ui.set_clip_rect(clip);
         }
+        // Soft bottom scrim, strongest behind the capture status and fading upward.
+        if show_art {
+            let mut mesh = eg::Mesh::default();
+            let top = rect.bottom() - 94.;
+            let right = rect.left() + (rect.width()*0.75).min(640.);
+            for (y, alpha) in [(top,0_u8),(rect.bottom()-58.,85),(rect.bottom()-24.,165),(rect.bottom(),195)] {
+                for (x, opacity) in [(rect.left(),alpha),(rect.left()+(right-rect.left())*0.65,alpha),(right,0)] {
+                    mesh.colored_vertex(eg::pos2(x,y),Color::from_black_alpha(opacity));
+                }
+            }
+            for row in 0..3_u32 {
+                for col in 0..2_u32 {
+                    let i=row*3+col;
+                    mesh.add_triangle(i,i+1,i+3);
+                    mesh.add_triangle(i+1,i+4,i+3);
+                }
+            }
+            ui.painter().add(eg::Shape::mesh(mesh));
+        }
         let icon=eg::Rect::from_min_size(rect.left_bottom()+eg::vec2(16.,-60.),eg::Vec2::splat(44.));
         ui.painter().rect_filled(icon,7.,ui.visuals().window_fill);
         if let Some(tex)=self.art.texture(&name,art::ICON) {
