@@ -1,0 +1,8 @@
+/target/
+*.exe
+*.zip
+*.log
+.env
+*.pdb
+/Runtime/
+/Updates/
