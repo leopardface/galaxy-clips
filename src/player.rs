@@ -941,7 +941,8 @@ mod tests {
             .unwrap()
             .recv_timeout(Duration::from_secs(8))
             .unwrap();
-        assert_eq!(pixels.len(), W * H * 4);
+        assert_eq!(p.frame_size, [320, 180]);
+        assert_eq!(pixels.len(), 320 * 180 * 4);
         assert_eq!(p.position, 0.8);
         drop(p);
         fs::remove_file(path).unwrap();
