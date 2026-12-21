@@ -36,7 +36,7 @@ fn matches_slot(slot: usize, w: u32, h: u32) -> bool {
     if w == 0 || h == 0 { return false; }
     match slot {
         ICON => w == h,
-        COVER => (0.55..=0.80).contains(&(w as f32 / h as f32)),
+        COVER => (0.55..=0.86).contains(&(w as f32 / h as f32)),
         BANNER => w > h,
         _ => false,
     }
@@ -190,6 +190,36 @@ enum EventArt {
     Done(String),
 }
 
+// Steam now supplies content-addressed capsule filenames for many games.
+fn portrait_urls(data: &Value, id: u64) -> Vec<String> {
+    let mut urls = Vec::new();
+    let Some(items) = data["response"]["store_items"].as_array() else { return urls };
+    let Some(item) = items.iter().find(|v| v["appid"].as_u64() == Some(id)) else { return urls };
+    let assets = &item["assets"];
+    for field in ["library_capsule", "library_capsule_2x", "vertical_capsule", "vertical_capsule_2x"] {
+        let Some(path) = assets[field].as_str().filter(|s| !s.is_empty()) else { continue };
+        if let Some(template) = assets["asset_url_format"].as_str() {
+            if template.contains("${FILENAME}") {
+                urls.push(template.replace("${FILENAME}",path));
+            }
+        }
+        let fallback = format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/{path}");
+        if !urls.contains(&fallback) { urls.push(fallback); }
+    }
+    urls
+}
+
+fn steam_portrait(agent: &ureq::Agent, id: u64, file: &Path) -> Option<eg::ColorImage> {
+    let input = json!({
+        "ids":[{"appid":id}],
+        "context":{"language":"english","country_code":"US"},
+        "data_request":{"include_assets":true}
+    });
+    let data: Value = agent.get("https://api.steampowered.com/IStoreBrowseService/GetItems/v1/")
+        .query("input_json",&input.to_string()).call().ok()?.into_json().ok()?;
+    portrait_urls(&data,id).iter().find_map(|url| fetch(agent,url,COVER,file))
+}
+
 fn lookup(job: Job, send: impl Fn(EventArt)) {
     let Job { name, exe, sample, force, online } = job;
     let dir = directory(&name);
@@ -227,11 +257,15 @@ fn lookup(job: Job, send: impl Fn(EventArt)) {
     if matches!(key(&name).as_str(),"desktop"|"fivem"|"unknown"|"display capture") { return; }
     let wants = |s: usize| missing[s] || (force && !custom[s]);
     if !wants(BANNER) && !wants(COVER) && !missing[ICON] { return; }
-    // A completed search is remembered even for games with only partial art.
-    // Explicit artwork searches can always refresh it.
-    if !force && stored.is_some() { return; }
+    // A saved app ID is not a successful cover download. Back off only after
+    // trying the new portrait lookup. Manual searches always bypass backoff.
+    let retry = dir.join("portrait-search-v2");
+    let recent = retry.metadata().and_then(|m| m.modified()).ok()
+        .and_then(|t| t.elapsed().ok()).is_some_and(|age| age < Duration::from_secs(86400));
+    if !force && (recent || (stored.is_some() && !missing[COVER])) { return; }
+    let _ = fs::write(&retry, b"");
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(6)).build();
-    let id = installed_id(&exe,&name).or_else(|| {
+    let id = local.or_else(|| {
         let data = agent.get("https://store.steampowered.com/api/storesearch/")
             .query("term",&name).query("l","english").query("cc","US").call().ok()?.into_json().ok()?;
         let found = steam_id(&data,&name);
@@ -254,6 +288,11 @@ fn lookup(job: Job, send: impl Fn(EventArt)) {
         let file = dir.join(format!("steam-{slot}"));
         let mut image = [format!("{base}/{asset}"),format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/{asset}")]
             .iter().find_map(|u| fetch(&agent,u,slot,&file));
+        if slot == COVER && image.is_none() {
+            image = steam_portrait(&agent,id,&file).or_else(|| {
+                fetch(&agent,&format!("{base}/library_600x900_2x.jpg"),COVER,&file)
+            }).or_else(|| fetch(&agent,&format!("{base}/vertical_capsule_374x448.jpg"),COVER,&file));
+        }
         if slot == BANNER && image.is_none() && missing[BANNER] {
             // Newer Steam titles may have hashed asset paths.
             let details = agent.get("https://store.steampowered.com/api/appdetails")
@@ -384,20 +423,13 @@ impl Art {
 
     pub(super) fn hero(&self,ui:&eg::Ui,name:&str,area:eg::Rect,bg:Color) {
         let rect = gallery::hero_rect(area);
-        let Some(tex) = self.texture(name,BANNER) else {
+        if let Some(tex) = self.texture(name,BANNER) {
+            eg::Image::new(tex).corner_radius(7)
+                .tint(Color::from_white_alpha(76)).paint_at(ui,rect);
+        } else {
             self.placeholder(ui,name,rect);
-            return;
-        };
-        paint(ui,tex,rect);
-        let mut fade = eg::Mesh::default();
-        let right = rect.left() + rect.width()*0.44;
-        fade.colored_vertex(rect.left_top(),bg);
-        fade.colored_vertex(eg::pos2(right,rect.top()),Color::TRANSPARENT);
-        fade.colored_vertex(eg::pos2(right,rect.bottom()),Color::TRANSPARENT);
-        fade.colored_vertex(rect.left_bottom(),bg);
-        fade.add_triangle(0,1,2);
-        fade.add_triangle(0,2,3);
-        ui.painter().add(eg::Shape::mesh(fade));
+        }
+        gallery::fade_right(ui,rect,bg);
     }
 
     pub(super) fn placeholder(&self,ui:&eg::Ui,name:&str,rect:eg::Rect) {
@@ -626,9 +658,23 @@ impl App {
 mod tests {
     use super::*;
     #[test]
+    fn steam_portraits_use_matching_app_and_never_headers() {
+        let fixture = json!({"response":{"store_items":[
+            {"appid":1,"assets":{"library_capsule":"wrong.jpg"}},
+            {"appid":2,"assets":{"asset_url_format":"https://cdn.cloudflare.steamstatic.com/steam/apps/2/${FILENAME}",
+              "header":"header.jpg","library_capsule":"hash/library.jpg","vertical_capsule":"hash/vertical.jpg"}}
+        ]}});
+        let urls = portrait_urls(&fixture,2);
+        assert_eq!(urls[0],"https://cdn.cloudflare.steamstatic.com/steam/apps/2/hash/library.jpg");
+        assert!(urls.iter().any(|s|s.ends_with("hash/vertical.jpg")));
+        assert!(urls.iter().all(|s|s.contains("/2/hash/")));
+        assert!(portrait_urls(&fixture,3).is_empty());
+    }
+
+    #[test]
     fn automatic_images_stay_in_their_slot() {
         for (w,h,expected) in [(3840,1240,BANNER),(460,215,BANNER),(1920,1080,BANNER),
-                               (600,900,COVER),(300,450,COVER),(32,32,ICON),(256,256,ICON)] {
+                               (600,900,COVER),(374,448,COVER),(300,450,COVER),(32,32,ICON),(256,256,ICON)] {
             for slot in [ICON,COVER,BANNER] {
                 assert_eq!(matches_slot(slot,w,h), slot == expected);
             }

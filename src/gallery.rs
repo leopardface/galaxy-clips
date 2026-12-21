@@ -49,29 +49,60 @@ pub fn hero_rect(area: eg::Rect) -> eg::Rect {
     let width = (area.width() * 0.62).min(area.height() * HERO_RATIO);
     let height = width / HERO_RATIO;
     eg::Rect::from_center_size(
-        eg::pos2(area.right() - width * 0.5, area.center().y),
+        eg::pos2(area.left() + width * 0.5, area.center().y),
         eg::vec2(width,height),
     )
+}
+
+// Leave a clear area for the action buttons, even on narrow cards.
+fn footer_art(bar: eg::Rect, actions: f32) -> eg::Rect {
+    let mut strip = bar.expand2(eg::vec2(6., 4.));
+    strip.max.x = (bar.right() - actions - 6.)
+        .min(strip.left() + strip.width() * 0.62)
+        .max(strip.left());
+    strip
+}
+
+// The artwork sits below the labels. Blend into the actual surface so the
+// right edge disappears on both light and dark themes.
+pub fn fade_right(ui: &Ui, rect: eg::Rect, base: Color32) {
+    let mut mesh = eg::Mesh::default();
+    for (i, (fraction, alpha)) in [(0.28, 0), (0.52, 52), (0.80, 202), (1.0, 255)]
+        .into_iter().enumerate()
+    {
+        let x = rect.left() + fraction * rect.width();
+        let tint = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha);
+        mesh.colored_vertex(eg::pos2(x, rect.top()), tint);
+        mesh.colored_vertex(eg::pos2(x, rect.bottom()), tint);
+        if i > 0 {
+            let n = (i * 2) as u32;
+            mesh.add_triangle(n-2, n, n+1);
+            mesh.add_triangle(n-2, n+1, n-1);
+        }
+    }
+    ui.painter().add(eg::Shape::mesh(mesh));
 }
 
 pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>) -> Option<Action> {
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 50.), eg::Sense::hover());
-    if let Some(tex) = banner {
-        let strip = bar.expand2(eg::vec2(6., 4.));
+    let actions = if photo { 88. } else { 135. };
+    let strip = footer_art(bar, actions);
+    if let Some(tex) = banner.filter(|_| strip.width() > 0.) {
         let ratio = (strip.width()/strip.height()) / (tex.size()[0] as f32/tex.size()[1] as f32);
         let uv = eg::Rect::from_center_size(eg::pos2(0.5,0.5), eg::vec2(ratio.min(1.),(1./ratio).min(1.)));
-        eg::Image::new(tex).uv(uv).corner_radius(8).paint_at(ui, strip);
-        let base = ui.visuals().window_fill;
-        ui.painter().rect_filled(strip,8,Color32::from_rgba_unmultiplied(base.r(),base.g(),base.b(),155));
+        eg::Image::new(tex).uv(uv).corner_radius(8)
+            .tint(Color32::from_white_alpha(52)).paint_at(ui, strip);
+        fade_right(ui, strip, ui.visuals().window_fill);
     }
-    let actions = if photo { 88. } else { 135. };
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
     let name = ui
         .interact(title, ui.auto_id_with("filter"), eg::Sense::click())
         .on_hover_cursor(eg::CursorIcon::PointingHand)
         .on_hover_text(game);
-    let ink = if name.hovered() {
+    let ink = if banner.is_some() {
+        ui.visuals().strong_text_color()
+    } else if name.hovered() {
         ui.visuals().selection.bg_fill
     } else {
         ui.visuals().text_color()
@@ -89,7 +120,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
         eg::Align2::LEFT_BOTTOM,
         timestamp,
         eg::FontId::proportional(12.),
-        if banner.is_some() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() },
+        if banner.is_some() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() },
     );
     if name.clicked() {
         action = Some(Action::Filter)
@@ -138,9 +169,9 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
                         eg::Button::new(
                             RichText::new("Edit")
                                 .size(13.)
-                                .color(ui.visuals().text_color()),
+                                .color(ui.visuals().strong_text_color()),
                         )
-                        .frame(false),
+                        .fill(ui.visuals().window_fill).corner_radius(7),
                     )
                     .on_hover_text("Trim and edit")
                     .clicked()
@@ -160,7 +191,20 @@ mod tests {
             let area = eg::Rect::from_min_size(eg::pos2(20.,20.),eg::vec2(w,160.));
             let hero = hero_rect(area);
             assert!((hero.width()/hero.height() - 3840.0/1240.0).abs() < 0.001);
+            assert!((hero.left()-area.left()).abs() < 0.001);
             assert!(area.expand(0.1).contains_rect(hero));
+        }
+    }
+    #[test]
+    fn footer_fades_before_the_action_buttons() {
+        for w in [220., 292., 360., 600.] {
+            for actions in [88., 135.] {
+                let bar = eg::Rect::from_min_size(eg::pos2(20.,20.),eg::vec2(w,50.));
+                let strip = footer_art(bar,actions);
+                assert_eq!(strip.left(),bar.left()-6.);
+                assert!(strip.right() <= bar.right()-actions-6.);
+                assert!(strip.width() <= (w+12.)*0.62+0.001);
+            }
         }
     }
     #[test]

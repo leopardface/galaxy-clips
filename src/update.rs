@@ -7,10 +7,7 @@ pub const VERSION: &str = match option_env!("GALAXY_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 pub fn label(version: &str) -> String {
-    match version.strip_prefix("3.0.0-beta.") {
-        Some(build) => format!("2.0 Beta · Build {build}"),
-        None => format!("v{version}"),
-    }
+    format!("v{version}")
 }
 const SETUP: &str = "GalaxyClips-Rust-Setup.exe";
 
@@ -239,7 +236,7 @@ mod tests {
         assert_eq!(pick("3.0.0", false), None);
         assert_eq!(pick("3.0.0", true).as_deref(), Some("3.2.0"));
         assert_eq!(pick("3.2.0", true), None);
-        assert_eq!(label("3.0.0-beta.26"), "2.0 Beta · Build 26");
+        assert_eq!(label("3.0.1-beta.1"), "v3.0.1-beta.1");
     }
     #[test]
     fn require_digest() {
