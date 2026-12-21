@@ -371,6 +371,7 @@ impl App {
         if active.is_some_and(|c| c.capture_changed(&self.cfg)) {
             self.engine = None;
         }
+        platform::toast_game(None);
         self.active = 0;
         self.missed = 0;
         self.pending = None;
@@ -405,7 +406,8 @@ impl App {
         self.engine
             .as_mut()
             .unwrap()
-            .start(&self.cfg, name, &t.key)?;
+            .start(&self.cfg, name.clone(), &t.key)?;
+        platform::toast_game(Some(name));
         self.capture_cfg = Some(self.cfg.clone());
         self.active = t.pid;
         self.missed = 0;
@@ -438,7 +440,6 @@ impl App {
             self.status = "Replay saved".into();
             if self.cfg.notifications {
                 platform::notify(self.key_thread, false);
-                platform::chime(false);
             }
             self.refresh()
         }
@@ -539,7 +540,6 @@ impl App {
                 if r.is_ok() {
                     if self.cfg.notifications {
                         platform::notify(self.key_thread, true);
-                        platform::chime(true);
                     }
                     self.refresh()
                 }
