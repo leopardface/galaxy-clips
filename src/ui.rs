@@ -125,6 +125,7 @@ struct App {
     filter: String,
     sort: usize,
     settings: bool,
+    settings_page: usize,
     jobs: Sender<Item>,
     thumbs: Receiver<Thumb>,
     cache: HashMap<PathBuf, (f64, Option<eg::TextureHandle>)>,
@@ -199,6 +200,7 @@ impl App {
             filter: String::new(),
             sort,
             settings: false,
+            settings_page: 0,
             jobs,
             thumbs,
             cache: HashMap::new(),
@@ -438,15 +440,28 @@ impl App {
     }
     fn preferences(&mut self, ui: &mut eg::Ui) {
         ui.heading(Text::new("Settings").size(26.).strong());
-        ui.colored_label(MUTED, "Manage recording, shortcuts and application preferences.");
+        ui.colored_label(MUTED, "Personalise Galaxy Clips");
         ui.add_space(12.);
-        ui.heading("Updates");
-        ui.label(format!("Installed version: v{}", update::VERSION));
-        if button(ui, "Check for updates", false) {
-            self.updater.start()
-        }
-        ui.add_space(12.);
+        ui.horizontal_wrapped(|ui| {
+            for (id, title) in ["General", "Capture", "Shortcuts", "Sharing", "Updates"].iter().enumerate() {
+                if button(ui, title, self.settings_page == id) { self.settings_page = id; }
+            }
+        });
         ui.separator();
+        eg::TopBottomPanel::bottom("settings-actions").show_inside(ui, |ui| {
+            ui.horizontal(|ui| {
+                if button(ui, "Apply settings", true) {
+                    self.status = self.save_settings().unwrap_or_else(|e| e);
+                }
+                if button(ui, "Cancel", false) { self.draft = self.cfg.clone(); self.settings = false; }
+            });
+        });
+        eg::ScrollArea::vertical().id_salt("settings-pages").show(ui, |ui| {
+            eg::Frame::new().fill(PANEL).corner_radius(10).inner_margin(18).show(ui, |ui| {
+                ui.set_min_width((ui.available_width() - 2.).max(0.));
+                ui.spacing_mut().item_spacing = eg::vec2(10., 12.);
+                match self.settings_page {
+                    0 => {
         ui.heading("General");
         if button(ui, "Import v2.13 settings", false) {
             if let Some(old) = legacy_config() {
@@ -458,7 +473,7 @@ impl App {
                 self.status = "Could not read GalaxyClips/settings.json".into()
             }
         }
-        ui.horizontal_wrapped(|ui| {
+        ui.vertical(|ui| {
             ui.checkbox(&mut self.draft.startup, "Start with Windows");
             ui.checkbox(&mut self.draft.minimized, "Start minimized");
             ui.checkbox(
@@ -466,75 +481,33 @@ impl App {
                 "Save notifications and sounds",
             );
         });
-        ui.add_space(12.);
-        ui.separator();
-        ui.heading("Sharing");
-        ui.collapsing("YouTube account", |ui| {
-            if self.yt.refresh_token.is_empty() {
-                ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
-                ui.add(
-                    eg::TextEdit::singleline(&mut self.yt.client_id)
-                        .desired_width(ui.available_width().min(510.))
-                        .hint_text("Desktop client ID"),
-                );
-                ui.add(
-                    eg::TextEdit::singleline(&mut self.yt.client_secret)
-                        .desired_width(ui.available_width().min(510.))
-                        .password(true)
-                        .hint_text("Desktop client secret"),
-                );
-                if ui
-                    .add_enabled(
-                        self.export.is_none(),
-                        eg::Button::new("Sign in with Google"),
+
+                    }
+                    1 => {
+        ui.heading("Capture settings");
+        ui.label("Capture target");
+        ui.add_enabled_ui(!self.live(), |ui| {
+                eg::ComboBox::from_id_salt("target")
+                    .width(210.)
+                    .selected_text(
+                        self.targets
+                            .iter()
+                            .find(|t| t.pid == self.selected)
+                            .map(|t| t.exe.as_str())
+                            .unwrap_or("Automatic game"),
                     )
-                    .clicked()
-                {
-                    self.connecting = true;
-                    let (tx, rx) = mpsc::channel();
-                    self.export = Some(rx);
-                    let login = self.yt.clone();
-                    thread::spawn(move || {
-                        let _ = tx.send(login.connect());
-                    });
-                    self.status = "Complete sign-in in your browser".into();
-                }
-            } else {
-                ui.label("Signed in for YouTube uploads");
-                if ui
-                    .add_enabled(self.export.is_none(), eg::Button::new("Disconnect"))
-                    .clicked()
-                {
-                    self.status = youtube::Login::forget().unwrap_or_else(|e| e);
-                    self.yt = youtube::load()
-                }
-            }
-        });
-        ui.add_space(12.);
-        ui.separator();
-        ui.heading("Shortcuts");
-        for (id, [k, m]) in self.draft.shortcuts.iter_mut().enumerate() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(if id == 0 { "Save replay" } else { "Screenshot" });
-                eg::ComboBox::from_id_salt(("key", id))
-                    .selected_text(platform::key_name(*k))
-                    .width(78.)
                     .show_ui(ui, |ui| {
-                        for v in (112..=135).chain(65..=90).chain(48..=57).chain(96..=105) {
-                            ui.selectable_value(k, v, platform::key_name(v));
+                        ui.selectable_value(&mut self.selected, 0, "Automatic game");
+                        for t in &self.targets {
+                            ui.selectable_value(
+                                &mut self.selected,
+                                t.pid,
+                                format!("{}  •  {}", t.exe, t.title),
+                            );
                         }
                     });
-                for (flag, name) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
-                    let mut on = *m & flag != 0;
-                    if ui.checkbox(&mut on, name).changed() {
-                        *m ^= flag;
-                    }
-                }
-            });
-        }
-        ui.add_space(12.);
-        ui.separator();
-        ui.heading("Capture settings");
+        });
+        ui.add_space(8.);
         let d = &mut self.draft;
         ui.label("Library folder");
         let mut root = d.root.to_string_lossy().into_owned();
@@ -601,11 +574,87 @@ impl App {
             MUTED,
             "Replay memory limit 2 GB. A high bitrate may shorten long replays.",
         );
-        ui.add_space(16.);
-        ui.separator();
-        if button(ui, "Apply settings", true) {
-            self.status = self.save_settings().unwrap_or_else(|e| e)
+
+                    }
+                    2 => {
+        ui.heading("Shortcuts");
+        for (id, [k, m]) in self.draft.shortcuts.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if id == 0 { "Save replay" } else { "Screenshot" });
+                eg::ComboBox::from_id_salt(("key", id))
+                    .selected_text(platform::key_name(*k))
+                    .width(78.)
+                    .show_ui(ui, |ui| {
+                        for v in (112..=135).chain(65..=90).chain(48..=57).chain(96..=105) {
+                            ui.selectable_value(k, v, platform::key_name(v));
+                        }
+                    });
+                for (flag, name) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
+                    let mut on = *m & flag != 0;
+                    if ui.checkbox(&mut on, name).changed() {
+                        *m ^= flag;
+                    }
+                }
+            });
         }
+
+                    }
+                    3 => {
+        ui.heading("Sharing");
+        ui.collapsing("YouTube account", |ui| {
+            if self.yt.refresh_token.is_empty() {
+                ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
+                ui.add(
+                    eg::TextEdit::singleline(&mut self.yt.client_id)
+                        .desired_width(ui.available_width().min(510.))
+                        .hint_text("Desktop client ID"),
+                );
+                ui.add(
+                    eg::TextEdit::singleline(&mut self.yt.client_secret)
+                        .desired_width(ui.available_width().min(510.))
+                        .password(true)
+                        .hint_text("Desktop client secret"),
+                );
+                if ui
+                    .add_enabled(
+                        self.export.is_none(),
+                        eg::Button::new("Sign in with Google"),
+                    )
+                    .clicked()
+                {
+                    self.connecting = true;
+                    let (tx, rx) = mpsc::channel();
+                    self.export = Some(rx);
+                    let login = self.yt.clone();
+                    thread::spawn(move || {
+                        let _ = tx.send(login.connect());
+                    });
+                    self.status = "Complete sign-in in your browser".into();
+                }
+            } else {
+                ui.label("Signed in for YouTube uploads");
+                if ui
+                    .add_enabled(self.export.is_none(), eg::Button::new("Disconnect"))
+                    .clicked()
+                {
+                    self.status = youtube::Login::forget().unwrap_or_else(|e| e);
+                    self.yt = youtube::load()
+                }
+            }
+        });
+
+                    }
+                    _ => {
+        ui.heading("Updates");
+        ui.label(format!("Installed version: v{}", update::VERSION));
+        if button(ui, "Check for updates", false) {
+            self.updater.start()
+        }
+
+                    }
+                }
+            });
+        });
     }
     fn controls(&mut self, ui: &mut eg::Ui) {
         let live = self.live();
@@ -627,34 +676,11 @@ impl App {
             }));
             if live {
                 ui.strong(&self.engine.as_ref().unwrap().name);
-            } else {
-                eg::ComboBox::from_id_salt("target")
-                    .width(210.)
-                    .selected_text(
-                        self.targets
-                            .iter()
-                            .find(|t| t.pid == self.selected)
-                            .map(|t| t.exe.as_str())
-                            .unwrap_or("Automatic game"),
-                    )
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.selected, 0, "Automatic game");
-                        for t in &self.targets {
-                            ui.selectable_value(
-                                &mut self.selected,
-                                t.pid,
-                                format!("{}  •  {}", t.exe, t.title),
-                            );
-                        }
-                    });
             }
-            ui.colored_label(
-                MUTED,
-                format!(
-                    "{}p   /   {} fps   /   {}s   /   {} audio",
-                    self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio
-                ),
-            );
+            ui.label(Text::new("ⓘ").size(19.).color(MUTED)).on_hover_text(format!(
+                "Recording quality\n{} × {} • {} fps\nReplay: {} seconds\nAudio: {}\nBitrate: {} kbps",
+                self.cfg.size[0], self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio, self.cfg.bitrate
+            ));
         });
         ui.horizontal_wrapped(|ui| {
             if button(ui, if live { "Stop replay" } else { "Start replay" }, !live) {
@@ -1165,7 +1191,12 @@ impl eframe::App for App {
                             ui.label(Text::new("CLIPS").size(20.).strong().color(RED));
                         });
                         ui.add_space(10.);
-                        ui.colored_label(MUTED, "LIBRARY");
+                        ui.horizontal(|ui| {
+                            ui.colored_label(MUTED, "LIBRARY");
+                            ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                                if ui.small_button("↻").on_hover_text("Refresh library").clicked() { self.refresh(); }
+                            });
+                        });
                         for (id, title) in TABS.iter().enumerate() {
                             let count = self.items.iter().filter(|i| i.tab == id).count();
                             let active = self.tab == id && !self.settings;
@@ -1194,11 +1225,12 @@ impl eframe::App for App {
                             }
                         }
                         ui.separator();
-                        if button(ui, "Settings", self.settings) {
+                        if ui.add_sized([ui.available_width(), 36.], eg::Button::new("⚙  Settings").fill(if self.settings { RED } else { Color::TRANSPARENT }).corner_radius(8)).clicked() {
                             self.draft = self.cfg.clone();
                             self.settings = true
                         }
-                        ui.add_space((ui.available_height() - 225.).max(0.).min(300.));
+                        ui.add_space((ui.available_height() - 105.).max(12.));
+                        ui.separator();
                         ui.colored_label(MUTED, "REPLAY HOTKEY");
                         ui.label(
                             Text::new(platform::shortcut(self.cfg.shortcuts[0]))
@@ -1206,19 +1238,12 @@ impl eframe::App for App {
                                 .size(18.)
                                 .color(Color::LIGHT_RED),
                         );
-                        if button(ui, "Refresh library", false) {
-                            self.refresh()
-                        }
                         ui.label(if self.live() {
                             "●  OBS Rust active"
                         } else {
                             "○  OBS Rust idle"
                         });
                         ui.colored_label(MUTED, format!("v{}", update::VERSION));
-                        if ui.small_button("Exit Galaxy Clips").clicked() {
-                            self.quit = true;
-                            ctx.send_viewport_cmd(View::Close)
-                        }
                     });
             });
         eg::TopBottomPanel::bottom("info")
@@ -1233,7 +1258,7 @@ impl eframe::App for App {
             .frame(eg::Frame::new().fill(DARK).inner_margin(20))
             .show(ctx, |ui| {
                 if self.settings {
-                    eg::ScrollArea::vertical().show(ui, |ui| self.preferences(ui));
+                    self.preferences(ui);
                 } else {
                     ui.label(
                         Text::new("YOUR HIGHLIGHT VAULT")
