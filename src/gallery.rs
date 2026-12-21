@@ -94,6 +94,24 @@ pub fn banner_mesh(ui:&Ui, rect:eg::Rect, tex:&eg::TextureHandle, hero:bool) {
     ui.painter().add(eg::Shape::mesh(mesh));
 }
 
+pub fn bottom_scrim(ui: &Ui, rect: eg::Rect) {
+    if rect.width() <= 0. || rect.height() <= 0. { return; }
+    let mut mesh = eg::Mesh::default();
+    for (y, alpha) in [(0.,0_u8),(0.38,85),(0.75,165),(1.,195)] {
+        for (x, opacity) in [(0.,alpha),(0.65,alpha),(1.,0)] {
+            mesh.colored_vertex(rect.min+eg::vec2(rect.width()*x,rect.height()*y),Color32::from_black_alpha(opacity));
+        }
+    }
+    for row in 0..3_u32 {
+        for col in 0..2_u32 {
+            let i=row*3+col;
+            mesh.add_triangle(i,i+1,i+3);
+            mesh.add_triangle(i+1,i+4,i+3);
+        }
+    }
+    ui.painter().add(eg::Shape::mesh(mesh));
+}
+
 pub fn outlined(ui:&Ui, pos:eg::Pos2, text:&str, size:f32, width:f32) {
     let font=eg::FontId::proportional(size);
     let mut job=eg::text::LayoutJob::simple_singleline(text.to_owned(),font,Color32::WHITE);
@@ -113,11 +131,12 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
     let strip = footer_art(bar, actions);
     if let Some(tex) = banner.filter(|_| strip.width() > 0.) {
         banner_mesh(ui,strip,tex,false);
+        bottom_scrim(ui,strip);
     }
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
     ui.interact(title, ui.auto_id_with("game-label"), eg::Sense::hover()).on_hover_text(game);
     let ink = if banner.is_some() {
-        ui.visuals().strong_text_color()
+        Color32::WHITE
     } else {
         ui.visuals().text_color()
     };
@@ -134,7 +153,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
         eg::Align2::LEFT_BOTTOM,
         timestamp,
         eg::FontId::proportional(12.),
-        if banner.is_some() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() },
+        if banner.is_some() { Color32::from_gray(230) } else { ui.visuals().weak_text_color() },
     );
     let right = eg::Rect::from_min_max(eg::pos2(bar.right() - actions, bar.top()), bar.max);
     ui.scope_builder(
