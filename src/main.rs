@@ -39,6 +39,7 @@ struct Config {
     startup: bool,
     minimized: bool,
     notifications: bool,
+    show_game_artwork: bool,
     recording_format: String,
     export_edit: editor::Edit,
 }
@@ -68,6 +69,7 @@ impl Default for Config {
             startup: false,
             minimized: false,
             notifications: true,
+            show_game_artwork: true,
             recording_format: "mp4".into(),
             export_edit: editor::Edit::default(),
         }

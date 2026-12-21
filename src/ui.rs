@@ -74,6 +74,28 @@ fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
         }
     }
 }
+fn game_artwork(name: &str) -> Option<eg::ColorImage> {
+    use std::io::Read;
+    let cache = config_path().with_file_name("artwork");
+    let key: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
+    let file = cache.join(format!("{key}.jpg"));
+    let decode = |bytes: &[u8]| {
+        let b = image::load_from_memory(bytes).ok()?.thumbnail(1200, 600).to_rgba8();
+        Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize], &b))
+    };
+    if let Ok(bytes) = fs::read(&file) { if let Some(im) = decode(&bytes) { return Some(im); } }
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
+    let data: serde_json::Value = agent.get("https://store.steampowered.com/api/storesearch/").query("term",name).query("l","english").query("cc","US").call().ok()?.into_json().ok()?;
+    let entry = data["items"].as_array()?.iter().find(|v| v["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+    let id = entry["id"].as_u64()?;
+    let url = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg");
+    let mut bytes = Vec::new();
+    agent.get(&url).call().ok()?.into_reader().take(8*1024*1024).read_to_end(&mut bytes).ok()?;
+    let im = decode(&bytes)?;
+    let _ = fs::create_dir_all(cache);
+    let _ = fs::write(file,bytes);
+    Some(im)
+}
 struct Thumb {
     path: PathBuf,
     seconds: f64,
@@ -154,6 +176,9 @@ struct App {
     share_after_export: bool,
     recording_key: Option<usize>,
     held_clip: Option<std::path::PathBuf>,
+    artwork: HashMap<String, Option<eg::TextureHandle>>,
+    artwork_tx: Sender<(String, Option<eg::ColorImage>)>,
+    artwork_rx: Receiver<(String, Option<eg::ColorImage>)>,
 
     tray: bool,
     quit: bool,
@@ -204,6 +229,7 @@ impl App {
             }
         });
 
+        let (artwork_tx, artwork_rx) = mpsc::channel();
         let mut s = Self {
             yt: youtube::load(),
             yt_title: String::new(),
@@ -241,6 +267,7 @@ impl App {
             share_after_export: false,
             recording_key: None,
             held_clip: None,
+            artwork: HashMap::new(), artwork_tx, artwork_rx,
 
             tray: true,
             quit: false,
@@ -343,6 +370,10 @@ impl App {
             self.status = "Replay save unconfirmed. Check the clips folder.".into();
             if self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
             self.refresh()
+        }
+        while let Ok((name, im)) = self.artwork_rx.try_recv() {
+            let tex = im.map(|im| ctx.load_texture(format!("art-{name}"), im, Default::default()));
+            self.artwork.insert(name, tex);
         }
         while let Ok(t) = self.thumbs.try_recv() {
             let tex = t
@@ -516,6 +547,7 @@ impl App {
             }
         }
         ui.vertical(|ui| {
+            ui.checkbox(&mut self.draft.show_game_artwork, "Show game artwork");
             ui.checkbox(&mut self.draft.startup, "Start with Windows");
             ui.checkbox(&mut self.draft.minimized, "Start minimized");
             ui.checkbox(
@@ -790,20 +822,44 @@ impl App {
         } else {
             "○  IDLE"
         };
-        ui.horizontal_wrapped(|ui| {
-            if ready { let (r, _) = ui.allocate_exact_size(eg::vec2(12., 12.), eg::Sense::hover()); ui.painter().circle_filled(r.center(), 5., RED); }
-            ui.label(Text::new(state).strong().color(if ready {
-                Color::LIGHT_RED
-            } else {
-                Color::LIGHT_RED
-            }));
-            if live {
-                ui.strong(&self.engine.as_ref().unwrap().name);
+        let name = if live { self.engine.as_ref().unwrap().name.clone() } else { "Galaxy Clips".into() };
+        if live && self.cfg.show_game_artwork && !self.artwork.contains_key(&name) {
+            self.artwork.insert(name.clone(), None);
+            let tx = self.artwork_tx.clone();
+            let wake = ui.ctx().clone();
+            let game = name.clone();
+            thread::spawn(move || { let im = game_artwork(&game); let _ = tx.send((game, im)); wake.request_repaint(); });
+        }
+        let bg = ui.visuals().panel_fill;
+        let rect = eg::Rect::from_min_size(ui.next_widget_position(), eg::vec2(ui.available_width(), 130.));
+        ui.painter().rect_filled(rect, 8., bg);
+        if live && self.cfg.show_game_artwork {
+            if let Some(Some(tex)) = self.artwork.get(&name) {
+                let art = eg::Rect::from_min_max(eg::pos2(rect.left()+rect.width()*0.35,rect.top()),rect.max);
+                let ratio = (art.width()/art.height()) / (tex.size()[0] as f32/tex.size()[1] as f32);
+                let uv = if ratio > 1. { eg::Rect::from_min_max(eg::pos2(0.,0.5-0.5/ratio),eg::pos2(1.,0.5+0.5/ratio)) } else { eg::Rect::from_min_max(eg::pos2(0.5-0.5*ratio,0.),eg::pos2(0.5+0.5*ratio,1.)) };
+                ui.painter().image(tex.id(),art,uv,Color::WHITE);
+                let mut mesh = eg::Mesh::default();
+                let fade = Color::from_rgba_unmultiplied(bg.r(),bg.g(),bg.b(),45);
+                mesh.colored_vertex(art.left_top(),bg); mesh.colored_vertex(art.right_top(),fade);
+                mesh.colored_vertex(art.right_bottom(),fade); mesh.colored_vertex(art.left_bottom(),bg);
+                mesh.add_triangle(0,1,2); mesh.add_triangle(0,2,3);
+                ui.painter().add(eg::Shape::mesh(mesh));
             }
-            ui.label(Text::new("Info").size(19.).color(MUTED)).on_hover_text(format!(
-                "Recording quality\n{} × {} • {} fps\nReplay: {} seconds\nAudio: {}\nBitrate: {} kbps",
-                self.cfg.size[0], self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio, self.cfg.bitrate
-            ));
+        }
+        ui.add_space(8.);
+        ui.horizontal(|ui| {
+            let (r, _) = ui.allocate_exact_size(eg::vec2(42.,42.),eg::Sense::hover());
+            ui.painter().rect_filled(r,7.,Color::from_gray(45));
+            ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),Color::WHITE);
+            ui.vertical(|ui| {
+                ui.label(Text::new(&name).size(23.).strong());
+                ui.horizontal(|ui| {
+                    if ready { let (r,_) = ui.allocate_exact_size(eg::vec2(10.,10.),eg::Sense::hover()); ui.painter().circle_filled(r.center(),4.,RED); }
+                    ui.label(Text::new(state).strong().color(Color::LIGHT_RED));
+                    if ready { ui.label("• Replay active"); }
+                });
+            });
         });
         ui.horizontal_wrapped(|ui| {
             if button(ui, if live { "Stop replay" } else { "Start replay" }, !live) {
@@ -861,6 +917,7 @@ impl App {
                 self.paused = false
             }
         });
+        ui.add_space((rect.bottom() - ui.next_widget_position().y).max(0.));
     }
     fn close_player(&mut self) {
         self.player = Default::default()
@@ -1373,12 +1430,6 @@ impl eframe::App for App {
                 if self.settings {
                     self.preferences(ui);
                 } else {
-                    ui.label(
-                        Text::new("YOUR HIGHLIGHT VAULT")
-                            .size(23.)
-                            .strong()
-                            .color(Color::WHITE),
-                    );
                     self.controls(ui);
                     ui.separator();
                     self.gallery(ui)
