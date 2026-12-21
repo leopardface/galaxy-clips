@@ -170,6 +170,39 @@ pub fn rebind(tid: u32, keys: [[u32; 2]; 2]) -> Res<()> {
     }
     Ok(())
 }
+struct TrayContext {
+    tx: Sender<Event>,
+    ctx: eframe::egui::Context,
+}
+unsafe extern "system" fn tray_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_APP + 22 {
+        let state = GetWindowLongPtrW(h, GWLP_USERDATA) as *const TrayContext;
+        if state.is_null() { return 0; }
+        let state = &*state;
+        let send = |event| { let _ = state.tx.send(event); state.ctx.request_repaint(); };
+        match (lp as u32) & 0xffff {
+            WM_LBUTTONDBLCLK => send(Event::Show),
+            WM_RBUTTONUP | WM_CONTEXTMENU => {
+                let menu = CreatePopupMenu();
+                if !menu.is_null() {
+                    AppendMenuW(menu, MF_STRING, 1, wide("Open Galaxy Clips").as_ptr());
+                    AppendMenuW(menu, MF_STRING, 2, wide("Exit").as_ptr());
+                    let mut pt = zeroed();
+                    GetCursorPos(&mut pt);
+                    SetForegroundWindow(h);
+                    let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nil());
+                    PostMessageW(h, WM_NULL, 0, 0);
+                    DestroyMenu(menu);
+                    if id == 1 { send(Event::Show); }
+                    if id == 2 { send(Event::Exit); PostQuitMessage(0); }
+                }
+            }
+            _ => {}
+        }
+        return 0;
+    }
+    DefWindowProcW(h, msg, wp, lp)
+}
 pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2]) -> u32 {
     let (ready, thread_id) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
@@ -177,11 +210,19 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
             let _ = tx.send(e);
             ctx.request_repaint();
         };
+        let state = Box::new(TrayContext { tx: tx.clone(), ctx: ctx.clone() });
+        let class = wide("GalaxyClipsTrayWindow");
+        let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(nil());
+        let mut wc: WNDCLASSW = zeroed();
+        wc.lpfnWndProc = Some(tray_proc);
+        wc.hInstance = instance;
+        wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
         let h = CreateWindowExW(
-            0,
-            wide("STATIC").as_ptr(),
+            WS_EX_TOOLWINDOW,
+            class.as_ptr(),
             wide("Galaxy Clips Controls").as_ptr(),
-            0,
+            WS_POPUP,
             0,
             0,
             0,
@@ -191,6 +232,7 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
             nil(),
             nil(),
         );
+        if !h.is_null() { SetWindowLongPtrW(h, GWLP_USERDATA, &*state as *const TrayContext as isize); }
         let mut icon: NOTIFYICONDATAW = zeroed();
         icon.cbSize = std::mem::size_of_val(&icon) as _;
         icon.hWnd = h;
@@ -286,43 +328,11 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                 });
                 continue;
             }
-            if msg.message == icon.uCallbackMessage {
-                match msg.lParam as u32 {
-                    WM_LBUTTONDBLCLK => send(Event::Show),
-                    WM_RBUTTONUP => {
-                        let menu = CreatePopupMenu();
-                        AppendMenuW(menu, MF_STRING, 1, wide("Open Galaxy Clips").as_ptr());
-                        AppendMenuW(menu, MF_STRING, 2, wide("Exit").as_ptr());
-                        let mut pt = zeroed();
-                        GetCursorPos(&mut pt);
-                        SetForegroundWindow(h);
-                        let id = TrackPopupMenu(
-                            menu,
-                            TPM_RETURNCMD | TPM_RIGHTBUTTON,
-                            pt.x,
-                            pt.y,
-                            0,
-                            h,
-                            nil(),
-                        );
-                        PostMessageW(h, WM_NULL, 0, 0);
-                        DestroyMenu(menu);
-                        if id == 1 {
-                            send(Event::Show)
-                        }
-                        if id == 2 {
-                            Shell_NotifyIconW(NIM_DELETE, &icon);
-                            send(Event::Exit);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                continue;
-            }
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        Shell_NotifyIconW(NIM_DELETE, &icon);
+        if !h.is_null() { DestroyWindow(h); }
     });
     thread_id.recv().unwrap_or(0)
 }
