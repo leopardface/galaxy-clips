@@ -8,6 +8,7 @@ pub enum Action {
     Locate,
     Share,
     Remove,
+    Properties,
 }
 
 pub fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T)) {
@@ -41,13 +42,8 @@ pub fn preview(ui: &mut Ui) -> (eg::Rect, eg::Response) {
     let w = ui.available_width();
     ui.allocate_exact_size(eg::vec2(w, w * 9. / 16.), eg::Sense::click())
 }
-pub fn footer(ui: &mut Ui, game: &str, bytes: u64, photo: bool) -> Option<Action> {
+pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<Action> {
     let mut action = None;
-    let size = if bytes >= 1_000_000_000 {
-        format!("{:.2} GB", bytes as f64 / 1e9)
-    } else {
-        format!("{:.1} MB", bytes as f64 / 1e6)
-    };
     let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 36.), eg::Sense::hover());
     let actions = if photo { 88. } else { 135. };
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
@@ -71,7 +67,7 @@ pub fn footer(ui: &mut Ui, game: &str, bytes: u64, photo: bool) -> Option<Action
     ui.painter().text(
         title.left_bottom(),
         eg::Align2::LEFT_BOTTOM,
-        size,
+        timestamp,
         eg::FontId::proportional(12.),
         Color32::from_gray(172),
     );
@@ -91,6 +87,10 @@ pub fn footer(ui: &mut Ui, game: &str, bytes: u64, photo: bool) -> Option<Action
                 if ui.button("Show in folder").clicked() {
                     action = Some(Action::Locate);
                     ui.close_menu()
+                }
+                if ui.button("Properties").clicked() {
+                    action = Some(Action::Properties);
+                    ui.close_menu();
                 }
                 ui.separator();
                 if ui
@@ -170,7 +170,7 @@ mod tests {
                                 let (rect, _) = preview(ui);
                                 let below = ui.next_widget_position().y;
                                 let game = "A deliberately long game title for the highlight library that cannot fit";
-                                footer(ui, game, 15_600_000_000, photo);
+                                footer(ui, game, "22 Dec 2026 01:42", photo);
                                 cards.push((rect, below, ui.min_rect()));
                             });
                         });

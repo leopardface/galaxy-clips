@@ -93,6 +93,14 @@ fn stamp() -> u128 {
 fn game(exe: &str, title: &str, custom: &str) -> Option<String> {
     let lower = exe.to_ascii_lowercase();
     let n = lower.strip_suffix(".exe").unwrap_or(&lower);
+    for entry in custom.split([',', ';', '\n']) {
+        if let Some((process, label)) = entry.split_once('=') {
+            let process = process.trim();
+            if (process.eq_ignore_ascii_case(exe) || process.eq_ignore_ascii_case(n)) && !label.trim().is_empty() {
+                return Some(label.trim().to_owned());
+            }
+        }
+    }
     if n == "javaw" && !title.contains("Minecraft") {
         return None;
     }

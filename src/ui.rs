@@ -23,6 +23,20 @@ fn button(ui: &mut eg::Ui, label: &str, active: bool) -> bool {
     )
     .clicked()
 }
+fn clip_timestamp(date: std::time::SystemTime) -> String {
+    let secs = date.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    let days = (secs / 86400) as i64;
+    let z = days + 719468;
+    let era = z / 146097;
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!("{day:02}/{month:02}/{year} {:02}:{:02} UTC", secs / 3600 % 24, secs / 60 % 60)
+}
 fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
     let p = ui.painter();
     let c = eg::pos2(rect.left() + 13., rect.center().y);
@@ -134,6 +148,8 @@ struct App {
     batch: Vec<Item>,
     export: Option<Receiver<Res<String>>>,
     remove: Option<Item>,
+    properties: Option<(Item, String)>,
+    held_clip: Option<std::path::PathBuf>,
 
     tray: bool,
     quit: bool,
@@ -209,6 +225,8 @@ impl App {
             batch: vec![],
             export: None,
             remove: None,
+            properties: None,
+            held_clip: None,
 
             tray: true,
             quit: false,
@@ -518,11 +536,11 @@ impl App {
             d.root = root.into()
         }
         ui.checkbox(&mut d.auto, "Start replay when a recognised game opens");
-        ui.label("Additional game executables, separated by commas");
+        ui.label("Custom games (process.exe=Display name, separated by commas)");
         ui.add(
             eg::TextEdit::singleline(&mut d.custom)
                 .desired_width(ui.available_width().min(650.))
-                .hint_text("MyGame.exe, AnotherGame.exe"),
+                .hint_text("vodka.exe=GTA VI, MyGame.exe=My Game"),
         );
         ui.horizontal(|ui| {
             ui.label("Source");
@@ -660,7 +678,7 @@ impl App {
         let live = self.live();
         let ready = self.engine.as_ref().is_some_and(Engine::ready);
         let state = if ready {
-            "●  BUFFERING"
+            "CAPTURING"
         } else if live {
             "●  WAITING FOR VIDEO"
         } else if self.cfg.auto && !self.paused {
@@ -669,8 +687,9 @@ impl App {
             "○  IDLE"
         };
         ui.horizontal_wrapped(|ui| {
+            if ready { let (r, _) = ui.allocate_exact_size(eg::vec2(12., 12.), eg::Sense::hover()); ui.painter().circle_filled(r.center(), 5., RED); }
             ui.label(Text::new(state).strong().color(if ready {
-                Color::LIGHT_GREEN
+                Color::LIGHT_RED
             } else {
                 Color::LIGHT_RED
             }));
@@ -768,19 +787,15 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut eg::Ui) {
+        if !ui.input(|s| s.pointer.primary_down() || s.pointer.any_released()) { self.held_clip = None; }
         let mut select_all = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading(TABS[self.tab]);
-            ui.add(
-                eg::TextEdit::singleline(&mut self.filter)
-                    .hint_text(Text::new("Search clips").color(MUTED))
-                    .desired_width(165.),
-            );
-            if !self.filter.is_empty()
-                && ui.small_button("×").on_hover_text("Clear filter").clicked()
-            {
-                self.filter.clear()
-            }
+            let games: std::collections::BTreeSet<String> = self.items.iter().filter(|i| i.tab == self.tab).map(|i| i.game.clone()).collect();
+            eg::ComboBox::from_id_salt("game-filter").width(165.).selected_text(if self.filter.is_empty() { "All games" } else { &self.filter }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.filter, String::new(), "All games");
+                for game in games { ui.selectable_value(&mut self.filter, game.clone(), game); }
+            });
             let sorts = ["Newest", "Largest", "Longest"];
             eg::ComboBox::from_id_salt("sort")
                 .width(90.)
@@ -803,14 +818,7 @@ impl App {
             .items
             .iter()
             .filter(|i| {
-                i.tab == self.tab
-                    && (i.game.to_lowercase().contains(&q)
-                        || i.path
-                            .file_name()
-                            .unwrap()
-                            .to_string_lossy()
-                            .to_lowercase()
-                            .contains(&q))
+                i.tab == self.tab && (q.is_empty() || i.game.to_lowercase() == q)
             })
             .cloned()
             .collect();
@@ -914,22 +922,25 @@ impl App {
                             .press_start_time()
                             .is_some_and(|t| s.time - t > 0.45)
                 });
-            if held && marked.is_none() {
-                self.marked.push(i.clone())
+            if held && self.held_clip.is_none() {
+                self.held_clip = Some(i.path.clone());
+                if marked.is_none() { self.marked.push(i.clone()); }
             }
             if click.on_hover_text(i.path.to_string_lossy()).clicked() {
-                if !self.marked.is_empty() || ui.input(|s| s.modifiers.ctrl) {
+                if self.held_clip.as_ref() == Some(&i.path) {
+                    self.held_clip = None;
+                } else if !self.marked.is_empty() || ui.input(|s| s.modifiers.ctrl) {
                     if let Some(pos) = marked {
                         self.marked.remove(pos);
                     } else {
                         self.marked.push(i.clone())
                     }
                 } else {
-                    self.player.open(ui.ctx(), i.clone(), sec, true)
+                    self.player.open(ui.ctx(), i.clone(), sec, i.tab == 3)
                 }
             }
             use gallery::Action;
-            match gallery::footer(ui, &i.game, i.bytes, i.tab == 3) {
+            match gallery::footer(ui, &i.game, &clip_timestamp(i.date), i.tab == 3) {
                 Some(Action::Filter) => self.filter = i.game.clone(),
                 Some(Action::Trim) => self.player.open(ui.ctx(), i.clone(), sec, false),
                 Some(Action::Locate) => {
@@ -941,6 +952,10 @@ impl App {
                 Some(Action::Share) => {
                     self.batch = vec![i.clone()];
                     self.sharing = Some(i.clone())
+                }
+                Some(Action::Properties) => {
+                    let details = command("ffprobe").args(["-v", "error", "-show_entries", "format=duration,format_name,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels", "-of", "default"]).arg(&i.path).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|| "Media metadata unavailable".into());
+                    self.properties = Some((i.clone(), details));
                 }
                 Some(Action::Remove) => {
                     self.batch = vec![i.clone()];
@@ -1104,6 +1119,18 @@ impl App {
                 }
             });
         }
+        if let Some((i, details)) = self.properties.clone() {
+            let mut open = true;
+            eg::Window::new("Clip properties").open(&mut open).default_width(420.).show(ctx, |ui| {
+                ui.heading(&i.game);
+                ui.label(format!("File timestamp: {}", clip_timestamp(i.date)));
+                ui.label(format!("Size: {:.2} MB", i.bytes as f64 / 1e6));
+                ui.label(i.path.to_string_lossy());
+                ui.separator();
+                eg::ScrollArea::vertical().max_height(320.).show(ui, |ui| { ui.monospace(details); });
+            });
+            if !open { self.properties = None; }
+        }
         if let Some(i) = self.remove.clone() {
             eg::Window::new("Move to recovery?")
                 .collapsible(false)
@@ -1183,9 +1210,7 @@ impl eframe::App for App {
             .exact_width(210.)
             .frame(eg::Frame::new().fill(PANEL).inner_margin(16))
             .show(ctx, |ui| {
-                eg::ScrollArea::vertical()
-                    .id_salt("navigation-scroll")
-                    .show(ui, |ui| {
+                ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(Text::new("GALAXY").size(20.).strong().color(Color::WHITE));
                             ui.label(Text::new("CLIPS").size(20.).strong().color(RED));
@@ -1209,7 +1234,7 @@ impl eframe::App for App {
                                 .add_sized(
                                     [ui.available_width(), 35.],
                                     eg::Button::new(
-                                        Text::new(format!("     {title}    {count}")).color(if active {
+                                        Text::new(format!("     {title}    {count}")).strong().color(if active {
                                             Color::LIGHT_RED
                                         } else {
                                             Color::WHITE
@@ -1229,7 +1254,7 @@ impl eframe::App for App {
                             self.draft = self.cfg.clone();
                             self.settings = true
                         }
-                        ui.add_space((ui.available_height() - 105.).max(12.));
+                        ui.add_space((ui.available_height() - 135.).max(0.));
                         ui.separator();
                         ui.colored_label(MUTED, "REPLAY HOTKEY");
                         ui.label(
