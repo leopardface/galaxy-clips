@@ -649,13 +649,14 @@ impl App {
 
         ui.separator();
         ui.heading("Themes");
-        ui.horizontal_wrapped(|ui| {
-            for (id,(name,_,_,a)) in THEMES.iter().enumerate() {
-                if ui.selectable_label(self.draft.theme==id,*name).clicked() { self.draft.theme=id; }
-                let (r,_) = ui.allocate_exact_size(eg::vec2(12.,12.),eg::Sense::hover());
-                ui.painter().rect_filled(r,3.,Color::from_rgb(a[0],a[1],a[2]));
-            }
-        });
+        eg::ComboBox::from_id_salt("theme-dropdown")
+            .width(220.)
+            .selected_text(THEMES[self.draft.theme.min(THEMES.len()-1)].0)
+            .show_ui(ui, |ui| {
+                for (id,(name,_,_,_)) in THEMES.iter().enumerate() {
+                    ui.selectable_value(&mut self.draft.theme,id,*name);
+                }
+            });
         ui.separator();
         ui.heading("Keyboard shortcuts");
         for id in 0..2 {
@@ -931,37 +932,25 @@ impl App {
             self.art.hero(ui,&name,gallery::hero_rect(rect,panel.min));
             ui.set_clip_rect(clip);
         }
-        // Soft bottom scrim, strongest behind the capture status and fading upward.
         if show_art {
-            let mut mesh = eg::Mesh::default();
-            let top = rect.bottom() - 94.;
-            let right = rect.left() + (rect.width()*0.75).min(640.);
-            for (y, alpha) in [(top,0_u8),(rect.bottom()-58.,85),(rect.bottom()-24.,165),(rect.bottom(),195)] {
-                for (x, opacity) in [(rect.left(),alpha),(rect.left()+(right-rect.left())*0.65,alpha),(right,0)] {
-                    mesh.colored_vertex(eg::pos2(x,y),Color::from_black_alpha(opacity));
-                }
-            }
-            for row in 0..3_u32 {
-                for col in 0..2_u32 {
-                    let i=row*3+col;
-                    mesh.add_triangle(i,i+1,i+3);
-                    mesh.add_triangle(i+1,i+4,i+3);
-                }
-            }
-            ui.painter().add(eg::Shape::mesh(mesh));
+            let shadow = eg::Rect::from_min_max(eg::pos2(panel.left(),rect.bottom()-94.),eg::pos2(rect.left()+(rect.width()*0.75).min(640.),rect.bottom()));
+            let clip=ui.clip_rect();
+            ui.set_clip_rect(panel);
+            gallery::bottom_scrim(ui,shadow);
+            ui.set_clip_rect(clip);
         }
-        let icon=eg::Rect::from_min_size(rect.left_bottom()+eg::vec2(16.,-60.),eg::Vec2::splat(44.));
+        let icon=eg::Rect::from_min_size(rect.left_bottom()+eg::vec2(0.,-60.),eg::Vec2::splat(44.));
         ui.painter().rect_filled(icon,7.,ui.visuals().window_fill);
         if let Some(tex)=self.art.texture(&name,art::ICON) {
             art::paint(ui,tex,icon);
         } else {
             ui.painter().text(icon.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),ui.visuals().strong_text_color());
         }
-        let origin=rect.left_bottom()+eg::vec2(72.,-64.);
-        gallery::outlined(ui,origin,&name,24.,rect.width()-94.);
+        let origin=rect.left_bottom()+eg::vec2(52.,-64.);
+        gallery::outlined(ui,origin,&name,24.,rect.width()-74.);
         let status=if ready { "CAPTURING  •  Replay active" } else { state };
         ui.painter().circle_filled(origin+eg::vec2(5.,39.),4.,ui.visuals().selection.bg_fill);
-        gallery::outlined(ui,origin+eg::vec2(16.,29.),status,15.,rect.width()-110.);
+        gallery::outlined(ui,origin+eg::vec2(16.,29.),status,15.,rect.width()-90.);
         ui.allocate_exact_size(rect.size(),eg::Sense::hover());
     }
 
@@ -1063,7 +1052,7 @@ impl App {
             let (rect,_) = ui.allocate_exact_size(eg::vec2(ui.available_width(),height),eg::Sense::hover());
             let bg=ui.visuals().window_fill;
             ui.painter().rect_filled(rect,10.,bg);
-            if self.cfg.show_game_artwork { self.art.hero(ui,&name,gallery::hero_rect(rect,rect.min)); }
+            if self.cfg.show_game_artwork { self.art.hero(ui,&name,gallery::hero_rect(rect,rect.min)); gallery::bottom_scrim(ui,rect); }
             let count=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).count();
             let bytes:u64=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).map(|i|i.bytes).sum();
             gallery::outlined(ui,rect.left_center()+eg::vec2(18.,-34.),&name,28.,rect.width()-36.);
@@ -1585,9 +1574,11 @@ impl eframe::App for App {
                             let ink = ui.visuals().strong_text_color();
                             let response = ui.add_sized(
                                 [ui.available_width(), 35.],
-                                eg::Button::new(Text::new(format!("     {title}    {count}")).strong().color(ink))
+                                eg::Button::new("")
                                     .fill(fill).corner_radius(8),
                             );
+                            ui.painter().text(eg::pos2(response.rect.left()+29.,response.rect.center().y),eg::Align2::LEFT_CENTER,title,eg::FontId::proportional(14.),ink);
+                            ui.painter().text(eg::pos2(response.rect.right()-10.,response.rect.center().y),eg::Align2::RIGHT_CENTER,count.to_string(),eg::FontId::proportional(12.),ui.visuals().weak_text_color());
                             library_icon(ui, response.rect, id, if active { accent } else { ui.visuals().text_color() });
                             if response.clicked() {
                                 if games || self.tab != id || self.games_view {
@@ -1605,8 +1596,9 @@ impl eframe::App for App {
                             let accent = ui.visuals().selection.bg_fill;
                             let fill = if self.settings { accent.gamma_multiply(0.22) } else { Color::TRANSPARENT };
                             let settings = ui.add_sized([ui.available_width(), 35.],
-                                eg::Button::new(Text::new("Settings").strong().color(ui.visuals().strong_text_color()))
+                                eg::Button::new("")
                                     .fill(fill).corner_radius(8));
+                            ui.painter().text(eg::pos2(settings.rect.left()+29.,settings.rect.center().y),eg::Align2::LEFT_CENTER,"Settings",eg::FontId::proportional(14.),ui.visuals().strong_text_color());
                             settings_icon(ui, settings.rect, if self.settings { accent } else { ui.visuals().text_color() });
                             if settings.clicked() && !self.settings {
                                 self.art.close_details();
