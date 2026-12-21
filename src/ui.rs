@@ -1502,7 +1502,7 @@ impl eframe::App for App {
                     });
             });
         eg::TopBottomPanel::bottom("info")
-            .frame(eg::Frame::new().fill(ui.visuals().window_fill).inner_margin(12))
+            .frame(eg::Frame::new().fill(ctx.style().visuals.window_fill).inner_margin(12))
             .show(ctx, |ui| {
                 ui.label(&self.status);
                 if !self.warning.is_empty() {

@@ -361,7 +361,7 @@ impl Player {
             p.rect_stroke(
                 slice(a, b),
                 2,
-                eg::Stroke::new(2., ACCENT),
+                eg::Stroke::new(2.0_f32, ACCENT),
                 eg::StrokeKind::Inside,
             );
             for (edge, sign) in [(a, -1.), (b, 1.)] {
@@ -371,7 +371,7 @@ impl Player {
                     4,
                     ACCENT,
                 );
-                p.vline(c.x, c.y - 7.0..=c.y + 7., eg::Stroke::new(2., Color::WHITE));
+                p.vline(c.x, c.y - 7.0..=c.y + 7., eg::Stroke::new(2.0_f32, Color::WHITE));
             }
         } else {
             p.rect_filled(slice(a, b), 3, Color::from_gray(88));
@@ -379,7 +379,7 @@ impl Player {
         }
         let head = x(self.position);
         if edit {
-            p.vline(head, outer.y_range(), eg::Stroke::new(2., Color::WHITE));
+            p.vline(head, outer.y_range(), eg::Stroke::new(2.0_f32, Color::WHITE));
             p.circle_filled(eg::pos2(head, outer.top() + 3.), 4., Color::WHITE);
         } else {
             p.circle_filled(eg::pos2(head, area.center().y), 5., Color::WHITE);
