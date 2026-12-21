@@ -92,65 +92,7 @@ fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
         }
     }
 }
-fn game_icon(name:&str, exe:&str) -> Option<eg::ColorImage> {
-    use std::os::windows::process::CommandExt;
-    let key:String=name.chars().map(|c|if c.is_ascii_alphanumeric(){c.to_ascii_lowercase()}else{'_'}).collect();
-    let dir=config_path().with_file_name("GameCache").join(key);
-    let file=dir.join("icon-v2.png");
-    if !file.exists() {
-        fs::create_dir_all(&dir).ok()?;
-        let script=r#"
-Add-Type -AssemblyName System.Drawing
-$exe=$env:GALAXY_ICON_EXE
-$source=$exe
-$index=0
-$w=New-Object -ComObject WScript.Shell
-foreach($folder in @([Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('CommonDesktopDirectory'))) {
-  foreach($link in (Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
-    $s=$w.CreateShortcut($link.FullName)
-    if($s.TargetPath -eq $exe) {
-      if($s.IconLocation) { $candidate=($s.IconLocation -split ',')[0].Trim('"'); if($candidate -notmatch 'anti.?cheat|battleye|launcher|start_protected') {$source=$candidate} }
-      elseif($s.TargetPath) {$source=$s.TargetPath}
-      break
-    }
-  }
-}
-try {$icon=[System.Drawing.Icon]::ExtractAssociatedIcon($source)} catch {$icon=[System.Drawing.Icon]::ExtractAssociatedIcon($exe)}
-if($icon){$bitmap=$icon.ToBitmap();$bitmap.Save($env:GALAXY_ICON_OUT,[System.Drawing.Imaging.ImageFormat]::Png);$bitmap.Dispose();$icon.Dispose()}
-"#;
-        let _=Command::new("powershell.exe").creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",script]).env("GALAXY_ICON_EXE",exe).env("GALAXY_ICON_GAME",name).env("GALAXY_ICON_OUT",&file).output().ok()?;
-    }
-    let b=image::open(file).ok()?.thumbnail(96,96).to_rgba8();
-    Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize],&b))
-}
-fn game_artwork(name: &str) -> Option<eg::ColorImage> {
-    let cover = name.starts_with("cover:");
-    let name = name.strip_prefix("cover:").unwrap_or(name);
-    use std::io::Read;
-    let cache = config_path().with_file_name("GameCache");
-    let key: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
-    let cache = cache.join(key);
-    let file = cache.join(if cover {"cover.jpg"} else {"artwork.jpg"});
-    let decode = |bytes: &[u8]| {
-        let b = image::load_from_memory(bytes).ok()?.thumbnail(1200, 600).to_rgba8();
-        Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize], &b))
-    };
-    if let Ok(bytes) = fs::read(&file) { if let Some(im) = decode(&bytes) { return Some(im); } }
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
-    let data: serde_json::Value = agent.get("https://store.steampowered.com/api/storesearch/").query("term",name).query("l","english").query("cc","US").call().ok()?.into_json().ok()?;
-    let items = data["items"].as_array()?;
-    let norm = |s:&str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let entry = items.iter().find(|v| v["name"].as_str().is_some_and(|n| norm(n)==norm(name))).or_else(|| items.iter().find(|v| v["name"].as_str().is_some_and(|n| norm(n).starts_with(&norm(name)))))?;
-    let id = entry["id"].as_u64()?;
-    let asset = if cover {"library_600x900.jpg"} else {"library_hero.jpg"};
-    let url = format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/{asset}");
-    let mut bytes = Vec::new();
-    agent.get(&url).call().or_else(|_|agent.get(&format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/{asset}")).call()).or_else(|_|agent.get(&format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/header.jpg")).call()).ok()?.into_reader().take(8*1024*1024).read_to_end(&mut bytes).ok()?;
-    let im = decode(&bytes)?;
-    let _ = fs::create_dir_all(cache);
-    let _ = fs::write(file,bytes);
-    Some(im)
-}
+mod art;
 struct Thumb {
     path: PathBuf,
     seconds: f64,
@@ -236,13 +178,7 @@ struct App {
     game_detail: String,
     game_search: String,
     game_sort: usize,
-    icons: HashMap<String, Option<eg::TextureHandle>>,
-    icon_tx: Sender<(String,Option<eg::ColorImage>)>,
-    icon_rx: Receiver<(String,Option<eg::ColorImage>)>,
-    artwork: HashMap<String, Option<eg::TextureHandle>>,
-    artwork_tx: Sender<(String, Option<eg::ColorImage>)>,
-    artwork_rx: Receiver<(String, Option<eg::ColorImage>)>,
-
+    art: art::Art,
     tray: bool,
     quit: bool,
 }
@@ -292,8 +228,6 @@ impl App {
             }
         });
 
-        let (artwork_tx, artwork_rx) = mpsc::channel();
-        let (icon_tx,icon_rx)=mpsc::channel();
         let mut s = Self {
             yt: youtube::load(),
             yt_title: String::new(),
@@ -333,9 +267,7 @@ impl App {
             held_clip: None,
             game_edit: None,
             games_view: false, game_detail: String::new(), game_search: String::new(), game_sort: 0,
-            artwork: HashMap::new(), artwork_tx, artwork_rx,
-            icons:HashMap::new(),icon_tx,icon_rx,
-
+            art: art::Art::new(ctx),
             tray: true,
             quit: false,
             updater: Default::default(),
@@ -382,7 +314,7 @@ impl App {
         if self.engine.is_none() {
             self.engine = Some(Engine::new(&self.cfg)?)
         }
-        let name = t.game.unwrap_or_else(|| {
+        let name = t.game.clone().unwrap_or_else(|| {
             if t.exe.is_empty() {
                 "Desktop".into()
             } else {
@@ -393,6 +325,11 @@ impl App {
                     .into_owned()
             }
         });
+        if !t.path.is_empty() {
+            let mut detected = t.clone();
+            detected.game = Some(name.clone());
+            self.art.remember(&[detected]);
+        }
         self.engine
             .as_mut()
             .unwrap()
@@ -438,11 +375,7 @@ impl App {
             if self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
             self.refresh()
         }
-        while let Ok((name,im))=self.icon_rx.try_recv() { self.icons.insert(name.clone(),im.map(|im|ctx.load_texture(format!("icon-{name}"),im,Default::default()))); }
-        while let Ok((name, im)) = self.artwork_rx.try_recv() {
-            let tex = im.map(|im| ctx.load_texture(format!("art-{name}"), im, Default::default()));
-            self.artwork.insert(name, tex);
-        }
+        self.art.poll(ctx);
         while let Ok(t) = self.thumbs.try_recv() {
             let tex = t
                 .image
@@ -466,6 +399,7 @@ impl App {
         }
         self.tick = Instant::now();
         self.targets = platform::targets(&self.cfg.custom);
+        self.art.remember(&self.targets);
         if self.selected != 0 && !self.targets.iter().any(|t| t.pid == self.selected) {
             self.selected = 0;
         }
@@ -584,7 +518,7 @@ impl App {
         ui.colored_label(MUTED, "Personalise Galaxy Clips");
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            for (id, title) in ["General", "Capture", "Export", "Sharing", "Updates", "Custom Games"].iter().enumerate() {
+            for (id, title) in ["General", "Capture", "Export", "Sharing", "Updates", "Games"].iter().enumerate() {
                 if button(ui, title, self.settings_page == id) { self.settings_page = id; }
             }
         });
@@ -751,15 +685,13 @@ impl App {
 
                     }
                     5 => {
-        ui.heading("Custom Games");
+        if self.games_settings(ui) {
         let mut games: Vec<(String,String)> = self.draft.custom.split([',',';','\n']).filter(|s| !s.is_empty()).map(|s| { let (p,n)=s.split_once('=').unwrap_or((s,s)); (p.trim().into(),n.trim().into()) }).collect();
         let mut remove = None;
         for (id,(process,name)) in games.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.strong(if name.is_empty() {"New game"} else {name.as_str()});
-                if ui.button("Edit").clicked() { self.game_edit = Some(id); }
-            });
+            if self.game_edit != Some(id) { self.art_row(ui,name,Some(id)); }
             if self.game_edit == Some(id) {
+                ui.strong("Game details");
                 ui.label("Executable"); ui.text_edit_singleline(process);
                 ui.label("Display name"); ui.text_edit_singleline(name);
                 ui.horizontal(|ui| {
@@ -772,6 +704,7 @@ impl App {
         if let Some(id)=remove { games.remove(id); self.game_edit=None; }
         if ui.button("+ Add game").clicked() { self.game_edit=Some(games.len()); games.push((String::new(),String::new())); }
         self.draft.custom=games.iter().map(|(p,n)|format!("{p}={n}")).collect::<Vec<_>>().join(",");
+        }
                     }
                     2 => {
         ui.heading("Export");
@@ -910,24 +843,12 @@ impl App {
             "○  IDLE"
         };
         let name = if live { self.engine.as_ref().unwrap().name.clone() } else { "Galaxy Clips".into() };
-        if live && self.cfg.show_game_artwork && !self.artwork.contains_key(&name) {
-            self.artwork.insert(name.clone(), None);
-            let tx = self.artwork_tx.clone();
-            let wake = ui.ctx().clone();
-            let game = name.clone();
-            thread::spawn(move || { let im = game_artwork(&game); let _ = tx.send((game, im)); wake.request_repaint(); });
-        }
-        if live && !self.icons.contains_key(&name) {
-            if let Some(t)=self.targets.iter().find(|t|t.pid==self.active) {
-                let exe=t.path.clone(); let game=name.clone(); let tx=self.icon_tx.clone(); let wake=ui.ctx().clone(); self.icons.insert(name.clone(),None);
-                thread::spawn(move|| { let im=game_icon(&game,&exe); let _=tx.send((game,im)); wake.request_repaint(); });
-            }
-        }
+        if live { self.request_art(&name,false,self.cfg.show_game_artwork); }
         let bg = ui.visuals().panel_fill;
         let rect = eg::Rect::from_min_size(ui.next_widget_position(), eg::vec2(ui.available_width(), 130.));
         ui.painter().rect_filled(rect, 8., bg);
         if live && self.cfg.show_game_artwork {
-            if let Some(Some(tex)) = self.artwork.get(&name) {
+            if let Some(tex) = self.art.texture(&name,art::BANNER) {
                 let art = eg::Rect::from_min_max(eg::pos2(rect.left()+rect.width()*0.35,rect.top()),rect.max);
                 let ratio = (art.width()/art.height()) / (tex.size()[0] as f32/tex.size()[1] as f32);
                 let uv = if ratio > 1. { eg::Rect::from_min_max(eg::pos2(0.,0.5-0.5/ratio),eg::pos2(1.,0.5+0.5/ratio)) } else { eg::Rect::from_min_max(eg::pos2(0.5-0.5*ratio,0.),eg::pos2(0.5+0.5*ratio,1.)) };
@@ -938,13 +859,13 @@ impl App {
                 mesh.colored_vertex(art.right_bottom(),fade); mesh.colored_vertex(art.left_bottom(),bg);
                 mesh.add_triangle(0,1,2); mesh.add_triangle(0,2,3);
                 ui.painter().add(eg::Shape::mesh(mesh));
-            }
+            } else { self.art.placeholder(ui,&name,rect); }
         }
         ui.add_space(8.);
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(eg::vec2(42.,42.),eg::Sense::hover());
             ui.painter().rect_filled(r,7.,Color::from_gray(45));
-            if let Some(Some(tex))=self.icons.get(&name) { ui.painter().image(tex.id(),r,eg::Rect::from_min_max(eg::pos2(0.,0.),eg::pos2(1.,1.)),Color::WHITE); } else { ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),Color::WHITE); }
+            if let Some(tex)=self.art.texture(&name,art::ICON) { art::paint(ui,tex,r); } else { ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),Color::WHITE); }
             ui.vertical(|ui| {
                 ui.label(Text::new(&name).size(23.).strong());
                 ui.horizontal(|ui| {
@@ -1042,21 +963,15 @@ impl App {
             self.close_player()
         }
     }
-    fn request_game_art(&mut self, ui: &eg::Ui, key: String) {
-        if self.artwork.contains_key(&key) { return; }
-        self.artwork.insert(key.clone(),None);
-        let tx=self.artwork_tx.clone(); let wake=ui.ctx().clone();
-        thread::spawn(move || { let im=game_artwork(&key); let _=tx.send((key,im)); wake.request_repaint(); });
-    }
     fn games_library(&mut self, ui: &mut eg::Ui) {
         if !self.game_detail.is_empty() {
             if ui.button("← All games").clicked() { self.game_detail.clear(); self.filter.clear(); self.marked.clear(); return; }
             let name=self.game_detail.clone();
-            self.request_game_art(ui,name.clone());
+            self.request_art(&name,false,true);
             let (rect,_) = ui.allocate_exact_size(eg::vec2(ui.available_width(),170.),eg::Sense::hover());
             let bg=ui.visuals().window_fill;
             ui.painter().rect_filled(rect,10.,bg);
-            if let Some(Some(tex))=self.artwork.get(&name) {
+            if let Some(tex)=self.art.texture(&name,art::BANNER) {
                 let art=eg::Rect::from_min_max(eg::pos2(rect.left()+rect.width()*0.25,rect.top()),rect.max);
                 let ratio=(art.width()/art.height())/(tex.size()[0] as f32/tex.size()[1] as f32);
                 let uv=if ratio>1. {eg::Rect::from_min_max(eg::pos2(0.,0.5-0.5/ratio),eg::pos2(1.,0.5+0.5/ratio))}else{eg::Rect::from_min_max(eg::pos2(0.5-0.5*ratio,0.),eg::pos2(0.5+0.5*ratio,1.))};
@@ -1065,9 +980,9 @@ impl App {
                 mesh.colored_vertex(art.left_top(),bg); mesh.colored_vertex(art.right_top(),Color::TRANSPARENT);
                 mesh.colored_vertex(art.right_bottom(),Color::TRANSPARENT); mesh.colored_vertex(art.left_bottom(),bg);
                 mesh.add_triangle(0,1,2); mesh.add_triangle(0,2,3); ui.painter().add(eg::Shape::mesh(mesh));
-            }
-            let count=self.items.iter().filter(|i|i.game==name).count();
-            let bytes:u64=self.items.iter().filter(|i|i.game==name).map(|i|i.bytes).sum();
+            } else { self.art.placeholder(ui,&name,rect); }
+            let count=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).count();
+            let bytes:u64=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).map(|i|i.bytes).sum();
             ui.painter().text(rect.left_top()+eg::vec2(18.,40.),eg::Align2::LEFT_TOP,&name,eg::FontId::proportional(28.),ui.visuals().text_color());
             ui.painter().text(rect.left_top()+eg::vec2(18.,82.),eg::Align2::LEFT_TOP,format!("{count} files • {:.2} GB",bytes as f64/1e9),eg::FontId::proportional(15.),ui.visuals().text_color());
             ui.horizontal_wrapped(|ui| { for (id,title) in TABS.iter().enumerate() { if button(ui,title,self.tab==id) {self.tab=id; self.marked.clear();} } });
@@ -1086,9 +1001,9 @@ impl App {
         });
         games.retain(|n|n.to_lowercase().contains(&self.game_search.to_lowercase()));
         match self.game_sort {
-            1=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game==*n).map(|i|i.date).max())),
-            2=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game==*n).count())),
-            3=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game==*n).map(|i|i.bytes).sum::<u64>())),
+            1=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(n)).map(|i|i.date).max())),
+            2=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(n)).count())),
+            3=>games.sort_by_key(|n|std::cmp::Reverse(self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(n)).map(|i|i.bytes).sum::<u64>())),
             _=>{}
         }
         eg::ScrollArea::vertical().id_salt("games-library").show(ui,|ui|{
@@ -1096,15 +1011,14 @@ impl App {
             for row in games.chunks(cols) {
                 ui.columns(cols,|columns|{
                     for (col,name) in columns.iter_mut().zip(row) {
-                        let key=format!("cover:{name}");
-                        if col.is_rect_visible(eg::Rect::from_min_size(col.next_widget_position(),eg::vec2(col.available_width(),250.))) {self.request_game_art(col,key.clone());}
+                        if col.is_rect_visible(eg::Rect::from_min_size(col.next_widget_position(),eg::vec2(col.available_width(),250.))) {self.request_art(name,false,true);}
                         let w=col.available_width();
                         let (r,response)=col.allocate_exact_size(eg::vec2(w,w*1.5),eg::Sense::click());
                         col.painter().rect_filled(r,8.,col.visuals().window_fill);
-                        if let Some(Some(tex))=self.artwork.get(&key) {eg::Image::new(tex).corner_radius(8).paint_at(col,r);}
+                        if let Some(tex)=self.art.texture(name,art::COVER) {art::paint(col,tex,r);}
                         else {col.painter().text(r.center(),eg::Align2::CENTER_CENTER,name,eg::FontId::proportional(14.),col.visuals().text_color());}
                         if response.clicked(){self.game_detail=name.clone();self.tab=0;self.marked.clear();}
-                        response.context_menu(|ui|{if ui.button("Retry artwork").clicked(){self.artwork.remove(&key);self.artwork.remove(name);ui.close_menu();}});
+                        response.context_menu(|ui|{if ui.button("Retry artwork").clicked(){self.request_art(name,true,true);ui.close_menu();}});
                         col.label(name);
                     }
                 });
