@@ -79,6 +79,24 @@ pub fn add(list: &mut Vec<Destination>, name: &str, url: &str, user: &str) -> Re
     list.push(dest);
     save(list)
 }
+pub fn edit_fields(dest: &Destination) -> Res<[String; 3]> {
+    let url = String::from_utf8(crypt(STANDARD.decode(&dest.encrypted_url).map_err(err)?, false)?).map_err(err)?;
+    Ok([dest.name.clone(), url, dest.discord_user_id.clone()])
+}
+pub fn change(list: &mut Vec<Destination>, index: Option<usize>, fields: &[String;3]) -> Res<String> {
+    let name = fields[0].trim();
+    let url = fields[1].trim();
+    let user = fields[2].trim();
+    validate(url)?;
+    if name.is_empty() || !user.bytes().all(|b| b.is_ascii_digit()) { return Err("Enter a name and optional numeric Discord ID".into()); }
+    if list.iter().enumerate().any(|(i,d)| Some(i) != index && d.name.eq_ignore_ascii_case(name)) { return Err("Destination name already exists".into()); }
+    let dest = Destination { name: name.into(), encrypted_url: STANDARD.encode(crypt(url.as_bytes().to_vec(),true)?), discord_user_id: user.into() };
+    let mut next = list.clone();
+    if let Some(i) = index { *next.get_mut(i).ok_or("Destination no longer exists")? = dest; } else { next.push(dest); }
+    let result = save(&next)?;
+    *list = next;
+    Ok(result)
+}
 pub fn discord_format(item: &Item) -> bool {
     item.path.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "mp4" | "png" | "jpg" | "jpeg"))
 }

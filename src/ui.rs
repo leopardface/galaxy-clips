@@ -121,6 +121,8 @@ struct App {
     sharing: Option<Item>,
     destinations: Vec<share::Destination>,
     hook: [String; 3],
+    hook_form: bool,
+    hook_edit: Option<usize>,
     cfg: Config,
     draft: Config,
     engine: Option<Engine>,
@@ -246,6 +248,8 @@ impl App {
             sharing: None,
             destinations: share::load(),
             hook: Default::default(),
+            hook_form: false,
+            hook_edit: None,
         };
         if s.cfg.minimized {
             ctx.send_viewport_cmd(View::Minimized(true));
@@ -656,46 +660,66 @@ impl App {
 
                     }
                     3 => {
-        ui.heading("Sharing");
-                ui.collapsing("Manage Discord destinations", |ui| {
-                    for (id, title) in [
-                        "Destination name",
-                        "Webhook URL",
-                        "Discord user ID (optional)",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.add(
-                            eg::TextEdit::singleline(&mut self.hook[id])
-                                .hint_text(*title)
-                                .desired_width(ui.available_width())
-                                .password(id == 1),
-                        );
-                    }
-                    if button(ui, "Save destination", false) {
-                        match share::add(
-                            &mut self.destinations,
-                            &self.hook[0],
-                            self.hook[1].trim(),
-                            self.hook[2].trim(),
-                        ) {
-                            Ok(m) => {
-                                self.status = m;
-                                self.hook = Default::default()
+        eg::Frame::new().fill(Color::from_rgb(29,29,34)).corner_radius(10).inner_margin(16).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.heading(Text::new("Discord").color(Color::from_rgb(145,150,255)));
+                    ui.weak("Share clips directly to your Discord servers.");
+                });
+                ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                    if button(ui, "+ Add destination", false) { self.hook = Default::default(); self.hook_edit = None; self.hook_form = true; }
+                });
+            });
+            ui.separator();
+            ui.label("Saved destinations");
+            if self.destinations.is_empty() { ui.weak("No destinations yet"); }
+            for (id,dest) in self.destinations.iter().enumerate() {
+                eg::Frame::new().fill(Color::from_rgb(38,38,44)).corner_radius(8).inner_margin(10).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| { ui.strong(&dest.name); ui.weak("Discord webhook"); });
+                        ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                            if ui.button("Edit").clicked() {
+                                match share::edit_fields(dest) {
+                                    Ok(fields) => { self.hook = fields; self.hook_edit = Some(id); self.hook_form = true; }
+                                    Err(e) => self.status = e,
+                                }
                             }
+                        });
+                    });
+                });
+            }
+            if self.hook_form {
+                ui.separator();
+                ui.heading(if self.hook_edit.is_some() {"Edit destination"} else {"New destination"});
+                for (id,title) in ["Destination name","Webhook URL","Discord user ID (optional)"].iter().enumerate() {
+                    ui.label(*title);
+                    ui.add(eg::TextEdit::singleline(&mut self.hook[id]).desired_width(ui.available_width().min(650.)).password(id == 1));
+                }
+                ui.horizontal(|ui| {
+                    if let Some(id) = self.hook_edit {
+                        if ui.button(Text::new("Remove").color(Color::LIGHT_RED)).clicked() {
+                            let mut next = self.destinations.clone();
+                            if id < next.len() { next.remove(id); match share::save(&next) {
+                                Ok(m) => { self.destinations = next; self.status = m; self.hook_form = false; self.hook = Default::default(); self.hook_edit = None; }
+                                Err(e) => self.status = e,
+                            } }
+                        }
+                    }
+                    if button(ui,"Cancel",false) { self.hook_form = false; self.hook = Default::default(); self.hook_edit = None; }
+                    if self.hook_form && button(ui,"Save destination",true) {
+                        match share::change(&mut self.destinations,self.hook_edit,&self.hook) {
+                            Ok(m) => { self.status = m; self.hook_form = false; self.hook = Default::default(); self.hook_edit = None; }
                             Err(e) => self.status = e,
                         }
                     }
                 });
-
-        let mut remove = None;
-        for (id, dest) in self.destinations.iter().enumerate() {
-            ui.horizontal(|ui| { ui.label(&dest.name); if ui.small_button("Remove").clicked() { remove = Some(id); } });
-        }
-        if let Some(id) = remove { self.destinations.remove(id); self.status = share::save(&self.destinations).unwrap_or_else(|e| e); }
-
-        ui.collapsing("YouTube account", |ui| {
+            }
+        });
+        ui.add_space(12.);
+        eg::Frame::new().fill(Color::from_rgb(29,29,34)).corner_radius(10).inner_margin(16).show(ui, |ui| {
+            ui.heading(Text::new("YouTube").color(Color::LIGHT_RED));
+            ui.weak("Upload clips directly to your YouTube channel.");
+            ui.separator();
             if self.yt.refresh_token.is_empty() {
                 ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
                 ui.add(
@@ -726,7 +750,8 @@ impl App {
                     self.status = "Complete sign-in in your browser".into();
                 }
             } else {
-                ui.label("Signed in for YouTube uploads");
+                ui.colored_label(Color::LIGHT_GREEN, "Account connected");
+                ui.weak("Signed in for YouTube uploads");
                 if ui
                     .add_enabled(self.export.is_none(), eg::Button::new("Disconnect"))
                     .clicked()
