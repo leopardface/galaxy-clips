@@ -326,6 +326,9 @@ impl App {
         }
         self.tick = Instant::now();
         self.targets = platform::targets(&self.cfg.custom);
+        if self.selected != 0 && !self.targets.iter().any(|t| t.pid == self.selected) {
+            self.selected = 0;
+        }
         if self
             .engine
             .as_ref()
@@ -923,13 +926,30 @@ impl App {
     }
     fn dialogs(&mut self, ctx: &eg::Context) {
         if let Some(i) = self.sharing.clone() {
-            eg::Window::new("Share").collapsible(false).show(ctx, |ui| {
+            eg::Window::new("Share media").collapsible(false).default_width(460.).resizable(true).show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = eg::vec2(10., 9.);
+                ui.heading("Share your highlights");
+                ui.colored_label(MUTED, "Choose a destination or share the original file.");
+                ui.separator();
                 if self.batch.len() > 1 {
                     ui.label(format!("{} selected files", self.batch.len()));
                 } else {
                     ui.label(i.path.file_name().unwrap().to_string_lossy());
                 }
-                ui.strong("Discord");
+                ui.colored_label(MUTED, format!("{:.1} MB total", self.batch.iter().map(|x| x.bytes as f64).sum::<f64>() / 1048576.));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Copy file path").clicked() {
+                        ui.ctx().copy_text(self.batch.iter().map(|x| x.path.to_string_lossy().into_owned()).collect::<Vec<_>>().join("\n"));
+                        self.status = "File path copied".into();
+                    }
+                    if ui.button("Open file location").clicked() {
+                        let _ = command("explorer").arg(format!("/select,{}", i.path.display())).spawn();
+                    }
+                });
+                ui.separator();
+                ui.label(Text::new("Discord").size(19.).strong().color(Color::from_rgb(139, 151, 255)));
+                ui.colored_label(MUTED, "Send to your saved channels • 20 MB per file");
+                if self.destinations.is_empty() { ui.weak("No destinations yet. Add a webhook below."); }
                 if self.batch.iter().any(|x| x.bytes > 20 * 1024 * 1024) {
                     ui.label("Trim to 20 MB or less for Discord.");
                 }
@@ -940,7 +960,7 @@ impl App {
                             .add_enabled(
                                 self.batch.iter().all(|x| x.bytes <= 20 * 1024 * 1024)
                                     && self.export.is_none(),
-                                eg::Button::new(format!("Send to {}", dest.name)),
+                                eg::Button::new(format!("Send to {}", dest.name)).fill(Color::from_rgb(70, 80, 165)).min_size(eg::vec2(280., 36.)),
                             )
                             .clicked()
                         {
@@ -964,7 +984,7 @@ impl App {
                             self.sharing = None;
                             self.status = "Uploading to Discord…".into()
                         }
-                        if ui.small_button("Forget").clicked() {
+                        if ui.small_button("Remove").clicked() {
                             forget = Some(id);
                         }
                     });
@@ -974,7 +994,7 @@ impl App {
                     self.status = share::save(&self.destinations).unwrap_or_else(|e| e);
                     self.hook[0].clear();
                 }
-                ui.collapsing("Add or replace a destination", |ui| {
+                ui.collapsing("Manage Discord destinations", |ui| {
                     for (id, title) in [
                         "Destination name",
                         "Webhook URL",
@@ -986,6 +1006,7 @@ impl App {
                         ui.add(
                             eg::TextEdit::singleline(&mut self.hook[id])
                                 .hint_text(*title)
+                                .desired_width(ui.available_width())
                                 .password(id == 1),
                         );
                     }
@@ -1005,7 +1026,8 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.strong("YouTube");
+                ui.label(Text::new("YouTube").size(19.).strong().color(Color::LIGHT_RED));
+                ui.colored_label(MUTED, "Upload videos with your preferred visibility.");
                 if self.yt.refresh_token.is_empty() {
                     ui.colored_label(MUTED, "Connect in Settings → YouTube account");
                 } else if self.batch.iter().all(|i| i.tab != 3) {
@@ -1026,7 +1048,7 @@ impl App {
                                 "Upload {} • {}",
                                 self.batch.len(),
                                 self.privacy
-                            )),
+                            )).fill(RED).min_size(eg::vec2(280., 36.)),
                         )
                         .clicked()
                     {
@@ -1045,6 +1067,7 @@ impl App {
                         self.yt_title.clear()
                     }
                 }
+                if self.batch.iter().any(|i| i.tab == 3) { ui.weak("YouTube uploads require video files."); }
                 ui.hyperlink_to(
                     "Open YouTube Studio for manual upload",
                     "https://studio.youtube.com/",

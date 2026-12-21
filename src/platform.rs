@@ -10,6 +10,7 @@ use windows_sys::Win32::{
 pub struct Target {
     pub pid: u32,
     pub exe: String,
+    pub path: String,
     pub title: String,
     pub key: String,
     pub game: Option<String>,
@@ -55,11 +56,49 @@ unsafe extern "system" fn window(h: HWND, arg: LPARAM) -> BOOL {
     v.push(Target {
         pid,
         exe,
+        path,
         title,
         key,
         game: None,
     });
     1
+}
+fn installed_game(path: &str, exe: &str, title: &str) -> Option<String> {
+    let lower = exe.to_ascii_lowercase();
+    let title_lower = title.to_ascii_lowercase();
+    if ["launcher", "uninstall", "setup", "crash", "reporter", "anticheat", "anti-cheat", "bootstrap", "webhelper", "redist", "configtool", "updater"].iter().any(|s| lower.contains(s)) ||
+        ["easy anti-cheat", "battleye launcher", "crash reporter"].iter().any(|s| title_lower.contains(s)) {
+        return None;
+    }
+    let parts: Vec<&str> = path.split(['\\', '/']).filter(|s| !s.is_empty()).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let root = if part.eq_ignore_ascii_case("steamapps") && parts.get(i+1).is_some_and(|s| s.eq_ignore_ascii_case("common")) {
+            i+2
+        } else if ["Epic Games", "GOG Games", "XboxGames", "Ubisoft Games", "EA Games", "Origin Games", "Battle.net Games"].iter().any(|s| part.eq_ignore_ascii_case(s)) {
+            i+1
+        } else { continue; };
+        if root + 1 < parts.len() {
+            let name = parts[root];
+            if !["Launcher", "Steamworks Shared", "SteamVR", "Epic Online Services", "EA Desktop", "Ubisoft Connect", "GOG Galaxy"].iter().any(|s| name.eq_ignore_ascii_case(s)) {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    if lower.ends_with("-win64-shipping.exe") || lower.ends_with("-win64-test.exe") {
+        return Some(title.trim().to_owned());
+    }
+    None
+}
+#[cfg(test)]
+mod detection_tests {
+    use super::*;
+    #[test]
+    fn installed_games_and_launchers() {
+        assert_eq!(installed_game(r"D:\SteamLibrary\steamapps\common\Example Game\bin\game.exe", "game.exe", "Example"), Some("Example Game".into()));
+        assert_eq!(installed_game(r"C:\Epic Games\Example\game.exe", "game.exe", "Example"), Some("Example".into()));
+        assert_eq!(installed_game(r"D:\SteamLibrary\steamapps\common\Example\launcher.exe", "launcher.exe", "Launcher"), None);
+        assert_eq!(installed_game(r"C:\Windows\notepad.exe", "notepad.exe", "Notepad"), None);
+    }
 }
 pub fn targets(custom: &str) -> Vec<Target> {
     let mut v: Vec<Target> = vec![];
@@ -67,8 +106,11 @@ pub fn targets(custom: &str) -> Vec<Target> {
         EnumWindows(Some(window), (&mut v as *mut Vec<Target>) as isize);
     }
     for t in &mut v {
-        t.game = game(&t.exe, &t.title, custom)
+        t.game = game(&t.exe, &t.title, custom).or_else(|| installed_game(&t.path, &t.exe, &t.title))
     }
+    let mut foreground = 0;
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut foreground); }
+    v.sort_by_key(|t| (t.game.is_none(), t.pid != foreground));
     v
 }
 pub fn chime(shot: bool) {
