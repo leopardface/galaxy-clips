@@ -92,6 +92,37 @@ fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
         }
     }
 }
+fn game_icon(name:&str, exe:&str) -> Option<eg::ColorImage> {
+    use std::os::windows::process::CommandExt;
+    let key:String=name.chars().map(|c|if c.is_ascii_alphanumeric(){c.to_ascii_lowercase()}else{'_'}).collect();
+    let dir=config_path().with_file_name("GameCache").join(key);
+    let file=dir.join("icon.png");
+    if !file.exists() {
+        fs::create_dir_all(&dir).ok()?;
+        let script=r#"
+Add-Type -AssemblyName System.Drawing
+$exe=$env:GALAXY_ICON_EXE
+$source=$exe
+$index=0
+$w=New-Object -ComObject WScript.Shell
+foreach($folder in @([Environment]::GetFolderPath('DesktopDirectory'),[Environment]::GetFolderPath('CommonDesktopDirectory'))) {
+  foreach($link in (Get-ChildItem -LiteralPath $folder -Filter '*.lnk' -ErrorAction SilentlyContinue)) {
+    $s=$w.CreateShortcut($link.FullName)
+    if(($s.TargetPath -eq $exe) -or ($link.BaseName -eq $env:GALAXY_ICON_GAME)) {
+      if($s.IconLocation) { $source=($s.IconLocation -split ',')[0].Trim('"'); }
+      elseif($s.TargetPath) {$source=$s.TargetPath}
+      break
+    }
+  }
+}
+try {$icon=[System.Drawing.Icon]::ExtractAssociatedIcon($source)} catch {$icon=[System.Drawing.Icon]::ExtractAssociatedIcon($exe)}
+if($icon){$bitmap=$icon.ToBitmap();$bitmap.Save($env:GALAXY_ICON_OUT,[System.Drawing.Imaging.ImageFormat]::Png);$bitmap.Dispose();$icon.Dispose()}
+"#;
+        let _=Command::new("powershell.exe").creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",script]).env("GALAXY_ICON_EXE",exe).env("GALAXY_ICON_GAME",name).env("GALAXY_ICON_OUT",&file).output().ok()?;
+    }
+    let b=image::open(file).ok()?.thumbnail(96,96).to_rgba8();
+    Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize],&b))
+}
 fn game_artwork(name: &str) -> Option<eg::ColorImage> {
     use std::io::Read;
     let cache = config_path().with_file_name("GameCache");
@@ -198,6 +229,9 @@ struct App {
     recording_key: Option<usize>,
     held_clip: Option<std::path::PathBuf>,
     game_edit: Option<usize>,
+    icons: HashMap<String, Option<eg::TextureHandle>>,
+    icon_tx: Sender<(String,Option<eg::ColorImage>)>,
+    icon_rx: Receiver<(String,Option<eg::ColorImage>)>,
     artwork: HashMap<String, Option<eg::TextureHandle>>,
     artwork_tx: Sender<(String, Option<eg::ColorImage>)>,
     artwork_rx: Receiver<(String, Option<eg::ColorImage>)>,
@@ -252,6 +286,7 @@ impl App {
         });
 
         let (artwork_tx, artwork_rx) = mpsc::channel();
+        let (icon_tx,icon_rx)=mpsc::channel();
         let mut s = Self {
             yt: youtube::load(),
             yt_title: String::new(),
@@ -291,6 +326,7 @@ impl App {
             held_clip: None,
             game_edit: None,
             artwork: HashMap::new(), artwork_tx, artwork_rx,
+            icons:HashMap::new(),icon_tx,icon_rx,
 
             tray: true,
             quit: false,
@@ -394,6 +430,7 @@ impl App {
             if self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
             self.refresh()
         }
+        while let Ok((name,im))=self.icon_rx.try_recv() { self.icons.insert(name.clone(),im.map(|im|ctx.load_texture(format!("icon-{name}"),im,Default::default()))); }
         while let Ok((name, im)) = self.artwork_rx.try_recv() {
             let tex = im.map(|im| ctx.load_texture(format!("art-{name}"), im, Default::default()));
             self.artwork.insert(name, tex);
@@ -872,6 +909,12 @@ impl App {
             let game = name.clone();
             thread::spawn(move || { let im = game_artwork(&game); let _ = tx.send((game, im)); wake.request_repaint(); });
         }
+        if live && !self.icons.contains_key(&name) {
+            if let Some(t)=self.targets.iter().find(|t|t.pid==self.active) {
+                let exe=t.path.clone(); let game=name.clone(); let tx=self.icon_tx.clone(); let wake=ui.ctx().clone(); self.icons.insert(name.clone(),None);
+                thread::spawn(move|| { let im=game_icon(&game,&exe); let _=tx.send((game,im)); wake.request_repaint(); });
+            }
+        }
         let bg = ui.visuals().panel_fill;
         let rect = eg::Rect::from_min_size(ui.next_widget_position(), eg::vec2(ui.available_width(), 130.));
         ui.painter().rect_filled(rect, 8., bg);
@@ -893,7 +936,7 @@ impl App {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(eg::vec2(42.,42.),eg::Sense::hover());
             ui.painter().rect_filled(r,7.,Color::from_gray(45));
-            ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),Color::WHITE);
+            if let Some(Some(tex))=self.icons.get(&name) { ui.painter().image(tex.id(),r,eg::Rect::from_min_max(eg::pos2(0.,0.),eg::pos2(1.,1.)),Color::WHITE); } else { ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),Color::WHITE); }
             ui.vertical(|ui| {
                 ui.label(Text::new(&name).size(23.).strong());
                 ui.horizontal(|ui| {
