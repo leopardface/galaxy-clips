@@ -55,6 +55,24 @@ fn clip_timestamp(date: std::time::SystemTime) -> String {
     let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
     format!("{day:02}/{month:02}/{year} {:02}:{:02} UTC", secs / 3600 % 24, secs / 60 % 60)
 }
+fn platform_heading(ui: &mut eg::Ui, youtube: bool) {
+    ui.horizontal(|ui| {
+        let (r, _) = ui.allocate_exact_size(eg::vec2(26., 20.), eg::Sense::hover());
+        let p = ui.painter();
+        if youtube {
+            p.rect_filled(r, 5., Color::from_rgb(255,0,0));
+            let c=r.center();
+            p.add(eg::Shape::convex_polygon(vec![c+eg::vec2(-3.,-5.),c+eg::vec2(-3.,5.),c+eg::vec2(6.,0.)],Color::WHITE,eg::Stroke::NONE));
+        } else {
+            p.rect_filled(r, 5., Color::from_rgb(88,101,242));
+            let c=r.center();
+            p.rect_filled(eg::Rect::from_center_size(c,eg::vec2(18.,11.)),5.,Color::WHITE);
+            for x in [-4.,4.] { p.circle_filled(c+eg::vec2(x,0.),1.8,Color::from_rgb(88,101,242)); }
+        }
+        ui.heading(if youtube {"YouTube"} else {"Discord"});
+    });
+}
+
 fn capture_button(ui: &mut eg::Ui, label: &str, active: bool) -> eg::Response {
     let fill = if active { ui.visuals().selection.bg_fill } else { ui.visuals().panel_fill };
     let ink = if active && fill.g() > 165 { Color::BLACK }
@@ -768,7 +786,7 @@ impl App {
         eg::Frame::new().fill(Color::from_rgb(29,29,34)).corner_radius(10).inner_margin(16).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
-                    ui.heading(Text::new("Discord").color(Color::from_rgb(145,150,255)));
+                    platform_heading(ui, false);
                     ui.weak("Share clips directly to your Discord servers.");
                 });
                 ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
@@ -822,7 +840,7 @@ impl App {
         });
         ui.add_space(12.);
         eg::Frame::new().fill(Color::from_rgb(29,29,34)).corner_radius(10).inner_margin(16).show(ui, |ui| {
-            ui.heading(Text::new("YouTube").color(Color::LIGHT_RED));
+            platform_heading(ui, true);
             ui.weak("Upload clips directly to your YouTube channel.");
             ui.separator();
             if self.yt.refresh_token.is_empty() {
@@ -1297,9 +1315,10 @@ impl App {
             });
         }
         if let Some(i) = self.sharing.clone() {
-            eg::SidePanel::right("share-media").default_width(360.).resizable(true).show(ctx, |ui| {
+            eg::Window::new("Share your highlights").id(eg::Id::new("share-media")).anchor(eg::Align2::CENTER_CENTER, eg::Vec2::ZERO).collapsible(false).resizable(false).default_width(440.).show(ctx, |ui| {
+                ui.set_width(440.);
+                eg::ScrollArea::vertical().max_height((ctx.screen_rect().height()-100.).max(100.)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing = eg::vec2(10., 9.);
-                ui.heading("Share your highlights");
                 ui.colored_label(MUTED, "Choose a destination or share the original file.");
                 ui.separator();
                 if self.batch.len() > 1 {
@@ -1318,21 +1337,20 @@ impl App {
                     }
                 });
                 ui.separator();
-                ui.label(Text::new("Discord").size(19.).strong().color(Color::from_rgb(139, 151, 255)));
+                platform_heading(ui, false);
                 ui.colored_label(MUTED, "Send to your saved channels • 20 MB per file");
                 if self.destinations.is_empty() { ui.weak("No destinations yet. Add a webhook in Settings → Sharing."); }
                 if self.batch.iter().any(|x| x.bytes > 20 * 1024 * 1024) {
                     ui.label("Trim to 20 MB or less for Discord.");
                 }
                 if self.batch.iter().any(|x| !share::discord_format(x)) { ui.colored_label(Color::LIGHT_RED, "Discord video uploads require MP4."); }
-                let mut forget = None;
-                for (id, dest) in self.destinations.iter().enumerate() {
+                for dest in self.destinations.iter() {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
                                 self.batch.iter().all(|x| x.bytes <= 20 * 1024 * 1024 && share::discord_format(x))
                                     && self.export.is_none(),
-                                eg::Button::new(format!("Send to {}", dest.name)).fill(Color::from_rgb(70, 80, 165)).min_size(eg::vec2(280., 36.)),
+                                eg::Button::new(format!("Send to {}", dest.name)).fill(Color::from_rgb(70, 80, 165)).min_size(eg::vec2(ui.available_width(), 36.)),
                             )
                             .clicked()
                         {
@@ -1356,18 +1374,10 @@ impl App {
                             self.sharing = None;
                             self.status = "Uploading to Discord…".into()
                         }
-                        if ui.small_button("Remove").clicked() {
-                            forget = Some(id);
-                        }
                     });
                 }
-                if let Some(id) = forget {
-                    self.destinations.remove(id);
-                    self.status = share::save(&self.destinations).unwrap_or_else(|e| e);
-                    self.hook[0].clear();
-                }
                 ui.separator();
-                ui.label(Text::new("YouTube").size(19.).strong().color(Color::LIGHT_RED));
+                platform_heading(ui, true);
                 ui.colored_label(MUTED, "Upload videos with your preferred visibility.");
                 if self.yt.refresh_token.is_empty() {
                     ui.colored_label(MUTED, "Connect in Settings → YouTube account");
@@ -1389,7 +1399,7 @@ impl App {
                                 "Upload {} • {}",
                                 self.batch.len(),
                                 self.privacy
-                            )).fill(RED).min_size(eg::vec2(280., 36.)),
+                            )).fill(RED).min_size(eg::vec2(ui.available_width(), 36.)),
                         )
                         .clicked()
                     {
@@ -1417,6 +1427,7 @@ impl App {
                     self.sharing = None;
                     self.hook = Default::default()
                 }
+                });
             });
         }
         if let Some((i, details)) = self.properties.clone() {
