@@ -99,8 +99,14 @@ pub fn outlined(ui:&Ui, pos:eg::Pos2, text:&str, size:f32, width:f32) {
     let mut job=eg::text::LayoutJob::simple_singleline(text.to_owned(),font,Color32::WHITE);
     job.wrap=eg::text::TextWrapping::truncate_at_width(width.max(1.));
     let galley=ui.fonts(|f|f.layout_job(job));
-    for (x,y) in [(-1.,0.),(1.,0.),(0.,-1.),(0.,1.),(-1.,1.),(1.,1.),(1.,-1.),(-1.,-1.)] {
-        ui.painter().galley_with_override_text_color(pos+eg::vec2(x,y),galley.clone(),Color32::BLACK);
+    let radius = if size >= 20. { 2.5_f32 } else { 1.75_f32 };
+    ui.painter().galley_with_override_text_color(pos+eg::vec2(0.,2.5),galley.clone(),Color32::from_black_alpha(190));
+    for step in 0..24 {
+        let angle = step as f32 * std::f32::consts::TAU / 24.;
+        let direction = eg::vec2(angle.cos(),angle.sin());
+        for distance in [radius * 0.5, radius] {
+            ui.painter().galley_with_override_text_color(pos+direction*distance,galley.clone(),Color32::BLACK);
+        }
     }
     ui.painter().galley(pos,galley,Color32::WHITE);
 }
