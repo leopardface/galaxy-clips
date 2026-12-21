@@ -955,7 +955,7 @@ impl App {
         {
             self.action(Event::Shot);
         }
-        if capture_button(ui, "Save clip", live)
+        if capture_button(ui, "Save clip", false)
             .on_hover_text(platform::shortcut(self.cfg.shortcuts[0])).clicked()
         {
             self.action(Event::Save);
@@ -1614,8 +1614,10 @@ impl eframe::App for App {
                 if self.settings {
                     self.preferences(ui);
                 } else {
-                    self.capture_header(ui,panel);
-                    ui.separator();
+                    if !self.games_view || self.game_detail.is_empty() {
+                        self.capture_header(ui,panel);
+                        ui.separator();
+                    }
                     if self.games_view { self.games_library(ui); } else { self.gallery(ui); }
                 }
             });
