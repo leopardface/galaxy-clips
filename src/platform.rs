@@ -120,11 +120,11 @@ pub fn chime(shot: bool) {
         include_bytes!("../Assets/replay.wav")
     };
     unsafe {
-        PlaySoundW(
+        if PlaySoundW(
             sound.as_ptr().cast(),
             nil(),
             SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-        );
+        ) == 0 { MessageBeep(0xFFFFFFFF); }
     }
 }
 pub enum Event {
@@ -240,23 +240,35 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
         };
         register(initial);
         let _ = ready.send(GetCurrentThreadId());
+        let mut popup: HWND = nil();
+        let mut popup_timer = 0usize;
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
             if msg.message == WM_APP + 56 {
-                let mut n = icon;
-                n.uFlags = NIF_INFO;
-                n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
-                for (dst, src) in n.szInfoTitle.iter_mut().zip(wide("Galaxy Clips")) {
-                    *dst = src
+                if popup_timer != 0 { KillTimer(nil(), popup_timer); }
+                if !popup.is_null() { DestroyWindow(popup); }
+                let label = match msg.wParam {
+                    1 => "Galaxy Clips  |  Screenshot taken",
+                    2 => "Galaxy Clips  |  Saving clip...",
+                    3 => "Galaxy Clips  |  Capture failed",
+                    _ => "Galaxy Clips  |  Clip saved",
+                };
+                popup = CreateWindowExW(
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    wide("STATIC").as_ptr(), wide(label).as_ptr(),
+                    WS_POPUP | WS_BORDER | 0x00000001 | 0x00000200,
+                    20, 20, 330, 64, nil(), nil(), nil(), nil()
+                );
+                if !popup.is_null() {
+                    ShowWindow(popup, SW_SHOWNOACTIVATE);
+                    popup_timer = SetTimer(nil(), 0, 3000, None);
                 }
-                for (dst, src) in n.szInfo.iter_mut().zip(wide(if msg.wParam == 1 {
-                    "Screenshot saved"
-                } else {
-                    "Replay saved"
-                })) {
-                    *dst = src
-                }
-                Shell_NotifyIconW(NIM_MODIFY, &n);
+                continue;
+            }
+            if msg.message == WM_TIMER && msg.hwnd.is_null() && msg.wParam == popup_timer {
+                KillTimer(nil(), msg.wParam);
+                popup_timer = 0;
+                if !popup.is_null() { DestroyWindow(popup); popup = nil(); }
                 continue;
             }
             if msg.message == WM_APP + 55 {
@@ -314,6 +326,9 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
     thread_id.recv().unwrap_or(0)
 }
 
+pub fn notify_state(thread: u32, state: usize) {
+    unsafe { PostThreadMessageW(thread, WM_APP + 56, state, 0); }
+}
 pub fn notify(thread: u32, screenshot: bool) {
     unsafe {
         PostThreadMessageW(thread, WM_APP + 56, screenshot as usize, 0);

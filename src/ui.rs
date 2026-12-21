@@ -324,6 +324,7 @@ impl App {
         if self.pending.is_some_and(|t| t.elapsed().as_secs() > 25) {
             self.pending = None;
             self.status = "Replay save unconfirmed. Check the clips folder.".into();
+            if self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
             self.refresh()
         }
         while let Ok(t) = self.thumbs.try_recv() {
@@ -388,6 +389,7 @@ impl App {
     fn action(&mut self, event: Event) {
         let Some(e) = self.engine.as_mut().filter(|e| e.running()) else {
             self.status = "Start replay first".into();
+            if self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
             return;
         };
         let r = match event {
@@ -395,6 +397,7 @@ impl App {
                 if self.pending.is_some() {
                     return;
                 }
+                if self.cfg.notifications { platform::notify_state(self.key_thread, 2); }
                 let r = e.save();
                 if r.is_ok() {
                     self.pending = Some(Instant::now())
@@ -414,6 +417,7 @@ impl App {
             }
             _ => return,
         };
+        if r.is_err() && self.cfg.notifications { platform::notify_state(self.key_thread, 3); }
         self.status = r.unwrap_or_else(|e| e)
     }
     fn save_settings(&mut self) -> Res<String> {
