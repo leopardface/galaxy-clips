@@ -31,7 +31,7 @@ jobs:
         run: |
           $sequence = [long]$env:GITHUB_RUN_NUMBER - 24
           $commit = git log -1 --format=%s
-          if ($commit -eq 'Release Galaxy Clips 3.0.2') {
+          if ($commit -eq 'Release Galaxy Clips 3.0.2' -or $commit -eq 'Fix stable release 3.0.2 publication') {
             "GALAXY_VERSION=3.0.2" >> $env:GITHUB_ENV
           } else {
             "GALAXY_VERSION=3.0.3-beta.$sequence" >> $env:GITHUB_ENV
@@ -48,7 +48,7 @@ jobs:
           $tag = "v$env:GALAXY_VERSION"
           $asset = "GalaxyClips-Rust-Setup.exe"
           $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-          $flags = if ($env:GALAXY_VERSION -match '-') { @('--prerelease') } else { @('--latest') }
+          $flags = if ($env:GALAXY_VERSION.Contains('-')) { @('--prerelease') } else { @('--latest') }
           gh release create $tag $asset --repo $env:GALAXY_REPO --target $env:GITHUB_SHA --generate-notes @flags --title "Galaxy Clips $tag"
           if ($LASTEXITCODE) { throw 'Release publication failed' }
           $digest = gh api "repos/$env:GALAXY_REPO/releases/tags/$tag" --jq '.assets[] | select(.name=="GalaxyClips-Rust-Setup.exe") | .digest'
