@@ -65,13 +65,19 @@ fn manual(name: &str, slot: usize) -> PathBuf {
     directory(name).join(format!("custom-{slot}"))
 }
 
-fn choose(name: &str, slot: usize) -> Res<Option<eg::ColorImage>> {
+fn choose() -> Res<Option<Vec<u8>>> {
     let dialog = r#"
 Add-Type -AssemblyName System.Windows.Forms
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $d = New-Object System.Windows.Forms.OpenFileDialog
 $d.Filter = 'Artwork|*.jpg;*.jpeg;*.png;*.ico'
-if ($d.ShowDialog() -eq 'OK') { [Console]::Write($d.FileName) }
+$owner = New-Object System.Windows.Forms.Form
+$owner.ShowInTaskbar=$false
+$owner.TopMost=$true
+$owner.Opacity=0
+$owner.Show()
+try { if ($d.ShowDialog($owner) -eq 'OK') { [Console]::Write($d.FileName) } }
+finally { $d.Dispose(); $owner.Dispose() }
 "#;
     let r = Command::new("powershell.exe").creation_flags(0x08000000)
         .args(["-NoProfile","-STA","-Command",dialog]).output().map_err(|e| e.to_string())?;
@@ -82,12 +88,16 @@ if ($d.ShowDialog() -eq 'OK') { [Console]::Write($d.FileName) }
         return Err("Choose an image under 24 MB".into());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let image = decode(&bytes,slot,false).ok_or("Cannot read image. Try PNG or JPEG up to 8192 pixels.")?;
+    Ok(Some(bytes))
+}
+
+fn save_custom(name:&str,slot:usize,bytes:&[u8]) -> Res<eg::ColorImage> {
+    let image = decode(bytes,slot,false).ok_or("Cannot read image. Try PNG or JPEG up to 8192 pixels.")?;
     let file = manual(name,slot);
     let temp = file.with_extension("tmp");
     fs::create_dir_all(directory(name)).and_then(|_| fs::write(&temp,bytes))
         .and_then(|_| fs::rename(temp,file)).map_err(|e| e.to_string())?;
-    Ok(Some(image))
+    Ok(image)
 }
 fn game_icon(name:&str, exe:&str) -> Option<eg::ColorImage> {
     let dir=directory(name);
@@ -352,12 +362,125 @@ impl Details {
     }
 }
 
+struct Candidate {
+    bytes: Vec<u8>,
+    title: String,
+    page: String,
+    preview: eg::TextureHandle,
+}
+
+struct Search {
+    name:String,
+    slot:usize,
+    query:String,
+    commons:bool,
+    offset:usize,
+    results:Vec<Candidate>,
+    incoming:Option<Receiver<Res<Candidate>>>,
+    message:String,
+}
+
+fn search_images(ctx:&eg::Context, query:&str, slot:usize, commons:bool, offset:usize, tx:&Sender<Res<Candidate>>) -> Res<()> {
+    let agent=ureq::AgentBuilder::new().timeout(Duration::from_secs(10))
+        .user_agent("GalaxyClips/3.0.1 (https://github.com/leopardface/galaxy-clips)").build();
+    let host=if commons {"commons.wikimedia.org"} else {"en.wikipedia.org"};
+    let data:Value=agent.get(&format!("https://{host}/w/api.php"))
+        .query("action","query").query("format","json").query("formatversion","2")
+        .query("generator","search").query("gsrnamespace","6").query("gsrsearch",query)
+        .query("gsrlimit","12").query("gsroffset",&offset.to_string())
+        .query("prop","imageinfo").query("iiprop","url|size").query("iiurlwidth","1280")
+        .call().map_err(err)?.into_json().map_err(err)?;
+    if let Some(e)=data["error"]["info"].as_str() { return Err(e.into()); }
+    let mut count=0;
+    for page in data["query"]["pages"].as_array().into_iter().flatten() {
+        if count>=6 { break; }
+        let info=&page["imageinfo"][0];
+        let Some(title)=page["title"].as_str() else {continue};
+        let Some(id)=page["pageid"].as_u64() else {continue};
+        let Some(url)=info["thumburl"].as_str().or_else(||info["url"].as_str()) else {continue};
+        if !url.starts_with("https://upload.wikimedia.org/") {continue;}
+        let Ok(response)=agent.get(url).call() else { continue };
+        let mut bytes=Vec::new();
+        if response.into_reader().take(4*1024*1024+1).read_to_end(&mut bytes).is_err() || bytes.len()>4*1024*1024 {continue;}
+        let Some(im)=decode(&bytes,slot,false) else {continue};
+        let preview=ctx.load_texture(format!("preview-{id}-{slot}"),im,Default::default());
+        let candidate=Candidate{bytes,title:title.trim_start_matches("File:").into(),page:format!("https://{host}/?curid={id}"),preview};
+        if tx.send(Ok(candidate)).is_err() {return Ok(());}
+        ctx.request_repaint();
+        count+=1;
+    }
+    if count==0 {return Err("No usable images. Try different words or switch sources.".into());}
+    Ok(())
+}
+
+impl Search {
+    fn start(&mut self,ctx:&eg::Context,offset:usize) {
+        self.offset=offset;
+        self.results.clear();
+        self.message.clear();
+        let (tx,rx)=mpsc::channel();
+        self.incoming=Some(rx);
+        let (query,slot,commons,ctx)=(self.query.clone(),self.slot,self.commons,ctx.clone());
+        thread::spawn(move || {
+            if let Err(e)=search_images(&ctx,&query,slot,commons,offset,&tx) {let _=tx.send(Err(e));}
+            drop(tx);
+            ctx.request_repaint();
+        });
+    }
+
+    fn show(&mut self,ui:&mut eg::Ui)->Option<usize> {
+        if let Some(rx)=&self.incoming {
+            let mut done=false;
+            loop {
+                match rx.try_recv() {
+                    Ok(Ok(v))=>self.results.push(v),
+                    Ok(Err(e))=>self.message=e,
+                    Err(mpsc::TryRecvError::Empty)=>break,
+                    Err(mpsc::TryRecvError::Disconnected)=>{done=true;break;}
+                }
+            }
+            if done {self.incoming=None;}
+        }
+        ui.strong(format!("Find {} artwork",LABELS[self.slot].to_lowercase()));
+        ui.horizontal_wrapped(|ui|{
+            let wiki=ui.selectable_value(&mut self.commons,false,"Wikipedia").changed();
+            let commons=ui.selectable_value(&mut self.commons,true,"Wikimedia Commons").changed();
+            if wiki || commons { self.start(ui.ctx(),0); }
+        });
+        ui.horizontal_wrapped(|ui|{
+            ui.text_edit_singleline(&mut self.query);
+            if ui.add_enabled(!self.query.trim().is_empty(),eg::Button::new("Search again")).clicked(){ self.start(ui.ctx(),0); }
+            if ui.button("More results").clicked(){ self.start(ui.ctx(),self.offset+12); }
+            if self.incoming.is_some(){ui.spinner();}
+        });
+        ui.weak("Only your search words are sent. Check the source for usage rights.");
+        if !self.message.is_empty() {ui.label(&self.message);}
+        let mut selected=None;
+        for (idx,item) in self.results.iter().enumerate() {
+            ui.push_id(idx,|ui|ui.horizontal(|ui|{
+                let size=[eg::vec2(68.,68.),eg::vec2(76.,114.),eg::vec2(210.,68.)][self.slot];
+                let (rect,_)=ui.allocate_exact_size(size,eg::Sense::hover());
+                paint(ui,&item.preview,rect);
+                ui.vertical(|ui|{
+                    ui.add(eg::Label::new(&item.title).truncate());
+                    ui.horizontal(|ui|{
+                        if ui.button("Accept").clicked(){ selected=Some(idx); }
+                        ui.hyperlink_to("Source",&item.page);
+                    });
+                });
+            }));
+        }
+        selected
+    }
+}
+
 pub(super) struct Art {
     entries: HashMap<String,Entry>,
     detected: BTreeMap<String,(String,String)>,
     jobs: Sender<Job>,
     results: Receiver<EventArt>,
-    picking: Option<Receiver<Res<Option<(String,usize,eg::ColorImage)>>>>,
+    picking: Option<(String,usize,Receiver<Res<Option<Vec<u8>>>>)>,
+    online_search: Option<Search>,
     search: String,
     custom_tab: bool,
     details: Option<Details>,
@@ -371,7 +494,7 @@ impl Art {
         if let Some(details) = &self.details { details.update(custom,false)?; }
         Ok(())
     }
-    pub(super) fn close_details(&mut self) { self.details = None; }
+    pub(super) fn close_details(&mut self) { self.details = None; self.online_search=None; }
     pub(super) fn details_open(&self) -> bool { self.details.is_some() }
 
     pub(super) fn new(ctx: &eg::Context) -> Self {
@@ -392,7 +515,7 @@ impl Art {
         Self {
             entries:HashMap::new(), jobs, results,
             detected:fs::read(history()).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default(),
-            picking:None, search:String::new(), custom_tab:false, details:None, message:String::new(),
+            picking:None, online_search:None, search:String::new(), custom_tab:false, details:None, message:String::new(),
         }
     }
 
@@ -421,15 +544,16 @@ impl Art {
         self.preview(name,slot).map(|v|v.0)
     }
 
-    pub(super) fn hero(&self,ui:&eg::Ui,name:&str,area:eg::Rect,bg:Color) {
-        let rect = gallery::hero_rect(area);
-        if let Some(tex) = self.texture(name,BANNER) {
-            eg::Image::new(tex).corner_radius(7)
-                .tint(Color::from_white_alpha(76)).paint_at(ui,rect);
+    pub(super) fn known_names(&self)->Vec<String> {
+        self.detected.values().map(|v|v.0.clone()).collect()
+    }
+
+    pub(super) fn hero(&self,ui:&eg::Ui,name:&str,area:eg::Rect) {
+        if let Some(tex)=self.texture(name,BANNER) {
+            gallery::banner_mesh(ui,area,tex,true);
         } else {
-            self.placeholder(ui,name,rect);
+            self.placeholder(ui,name,area);
         }
-        gallery::fade_right(ui,rect,bg);
     }
 
     pub(super) fn placeholder(&self,ui:&eg::Ui,name:&str,rect:eg::Rect) {
@@ -466,23 +590,46 @@ impl Art {
                 }
             }
         }
-        if let Some(Ok(result)) = self.picking.as_ref().map(|rx| rx.try_recv()) {
-            self.picking = None;
-            match result {
-                Ok(Some((name,s,im))) => {
-                    let entry = self.entries.entry(key(&name)).or_default();
-                    entry.images[s] = Some((ctx.load_texture(format!("manual-{name}-{s}"),im,Default::default()),"Custom"));
-                    entry.overridden[s] = true;
-                    self.message = format!("{} saved for {name}",LABELS[s]);
-                }
-                Ok(None) => self.message.clear(),
-                Err(e) => self.message = e,
+        if let Some((name,slot,rx))=self.picking.take() {
+            match rx.try_recv() {
+                Err(mpsc::TryRecvError::Empty)=>self.picking=Some((name,slot,rx)),
+                Err(mpsc::TryRecvError::Disconnected)=>self.message="Picker closed. Choose a file again.".into(),
+                Ok(Ok(Some(bytes)))=>{self.accept(ctx,&name,slot,&bytes);}
+                Ok(Ok(None))=>self.message.clear(),
+                Ok(Err(e))=>self.message=e,
             }
+        }
+    }
+
+    fn accept(&mut self,ctx:&eg::Context,name:&str,slot:usize,bytes:&[u8])->bool {
+        match save_custom(name,slot,bytes) {
+            Ok(im)=>{
+                let entry=self.entries.entry(key(name)).or_default();
+                entry.images[slot]=Some((ctx.load_texture(format!("manual-{name}-{slot}"),im,Default::default()),"Custom"));
+                entry.overridden[slot]=true;
+                self.message=format!("{} saved for {name}",LABELS[slot]);
+                true
+            }
+            Err(e)=>{self.message=e;false}
         }
     }
 
     fn previews(&mut self,ui:&mut eg::Ui,name:&str) {
         let id = key(name);
+        if self.picking.is_some() && ui.button("Ignore pending selection and unlock picker").clicked() {
+            self.picking=None;
+            self.message.clear();
+        }
+        if let Some(mut search)=self.online_search.take() {
+            if search.name==name {
+                if ui.button("← Back to artwork").clicked() {return;}
+                if let Some(idx)=search.show(ui) {
+                    if self.accept(ui.ctx(),name,search.slot,&search.results[idx].bytes) {return;}
+                }
+                self.online_search=Some(search);
+                return;
+            }
+        }
         ui.horizontal_wrapped(|ui| {
             for (s,size) in [(ICON,[64.0_f32,64.]),(COVER,[80.,120.]),(BANNER,[240.,240./gallery::HERO_RATIO])] {
                 ui.push_id((name,s),|ui| {
@@ -503,14 +650,19 @@ impl Art {
                         ui.small(source);
                         if ui.add_enabled(self.picking.is_none(),eg::Button::new(if source=="Custom" {"Replace"} else {"Choose file"})).clicked() {
                             let (tx,rx) = mpsc::channel();
-                            self.picking = Some(rx);
-                            let name = name.to_owned();
+                            self.picking = Some((name.to_owned(),s,rx));
                             let ctx = ui.ctx().clone();
                             thread::spawn(move || {
-                                let result = choose(&name,s).map(|im| im.map(|im|(name,s,im)));
+                                let result = choose();
                                 let _ = tx.send(result);
                                 ctx.request_repaint();
                             });
+                        }
+                        if ui.add_enabled(self.picking.is_none(),eg::Button::new("Web search")).clicked() {
+                            let query=format!("{} {}",name,["logo","cover","game"][s]);
+                            let mut search=Search{name:name.into(),slot:s,query,commons:false,offset:0,results:vec![],incoming:None,message:String::new()};
+                            search.start(ui.ctx(),0);
+                            self.online_search=Some(search);
                         }
                         if source=="Custom" && ui.add_enabled(!busy && self.picking.is_none(),eg::Button::new("Reset")).clicked() {
                             match fs::remove_file(manual(name,s)) {
@@ -564,7 +716,7 @@ impl App {
                 (process.trim().into(), name.trim().into())
             }).collect();
         if let Some(mut details) = self.art.details.take() {
-            if ui.button("← Back to games").clicked() { return; }
+            if ui.button("← Back to games").clicked() { self.art.online_search=None; return; }
             let title: &str = if details.name.is_empty() { "Add custom game" } else { &details.name };
             ui.heading(title);
             if let Some(id) = details.rule {
@@ -587,7 +739,7 @@ impl App {
             }
             if !details.name.is_empty() {
                 ui.separator();
-                let find = ui.button("Find artwork").clicked();
+                let find = self.art.online_search.is_none() && ui.button("Find Steam artwork").clicked();
                 self.request_art(&details.name,find,true);
                 self.art.previews(ui,&details.name);
                 ui.small("Artwork saves immediately. Custom images are kept during searches.");
@@ -633,11 +785,14 @@ impl App {
             ui.push_id((name,rule),|ui| {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let width = (ui.available_width()-110.).max(80.);
                     let title = eg::Label::new(eg::RichText::new(name).strong()).truncate().sense(eg::Sense::click());
-                    let open = ui.add_sized([width,32.],title).on_hover_cursor(eg::CursorIcon::PointingHand).on_hover_text(name).clicked();
+                    let width=(ui.available_width()-110.).max(80.);
+                    let open=ui.allocate_ui_with_layout(eg::vec2(width,32.),eg::Layout::left_to_right(eg::Align::Center),|ui|{
+                        ui.add(title).on_hover_cursor(eg::CursorIcon::PointingHand).on_hover_text(name).clicked()
+                    }).inner;
                     if ui.button("Settings").clicked() || open {
                         self.art.message.clear();
+                        self.art.online_search=None;
                         self.art.details = Some(Details {
                             name:name.to_owned(),rule,process:process.to_owned(),display:name.to_owned()
                         });

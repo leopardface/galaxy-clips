@@ -147,6 +147,42 @@ struct Item {
     date: SystemTime,
     bytes: u64,
 }
+type GameAssignments = std::collections::BTreeMap<PathBuf,String>;
+
+fn assignments(root:&Path) -> Res<GameAssignments> {
+    match fs::read(root.join(".galaxy-games.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(err),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => Ok(GameAssignments::new()),
+        Err(e) => Err(err(e)),
+    }
+}
+
+// Game names also become directory components when exporting edits.
+fn valid_game(name:&str) -> bool {
+    let base = name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
+    !name.is_empty() && name.trim()==name && !name.ends_with('.') && name.encode_utf16().count()<=120
+        && !name.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+        && !matches!(base.as_str(),"CON"|"AUX"|"PRN"|"NUL")
+        && !(base.len()==4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.as_bytes()[3].is_ascii_digit())
+}
+
+fn change_game(root:&Path, items:&[Item], name:Option<&str>) -> Res<()> {
+    if name.is_some_and(|n| !valid_game(n)) { return Err("Enter a valid Windows game folder name.".into()); }
+    let mut map = assignments(root)?;
+    for item in items {
+        let path=item.path.strip_prefix(root).map_err(err)?;
+        let info=fs::metadata(&item.path).map_err(err)?;
+        if item.bytes!=info.len() || item.date!=info.modified().map_err(err)? {
+            return Err("A selected file changed. Refresh the library and try again.".into());
+        }
+        if let Some(game)=name { map.insert(path.to_owned(),game.to_owned()); }
+        else { map.remove(path); }
+    }
+    let tmp=root.join(format!(".galaxy-games-{}.tmp",stamp()));
+    fs::write(&tmp,serde_json::to_vec_pretty(&map).map_err(err)?).map_err(err)?;
+    fs::rename(&tmp,root.join(".galaxy-games.json")).map_err(|e| {let _=fs::remove_file(tmp);err(e)})
+}
+
 fn scan(root: &Path) -> Vec<Item> {
     fn visit(root: &Path, p: &Path, depth: usize, items: &mut Vec<Item>) {
         for entry in fs::read_dir(p).into_iter().flatten().flatten() {
@@ -189,6 +225,13 @@ fn scan(root: &Path) -> Vec<Item> {
     }
     let mut v = vec![];
     visit(root, root, 0, &mut v);
+    if let Ok(map)=assignments(root) {
+        for item in &mut v {
+            if let Ok(path)=item.path.strip_prefix(root) {
+                if let Some(name)=map.get(path).filter(|n| valid_game(n)) { item.game=name.clone(); }
+            }
+        }
+    }
     v.sort_by_key(|x| std::cmp::Reverse(x.date));
     v
 }
@@ -283,6 +326,21 @@ mod tests {
         assert!(active.capture_changed(&draft));
     }
 
+    #[test]
+    fn reassign_and_restore_library_media() {
+        let root=std::env::temp_dir().join(format!("gc-reassign-{}",stamp()));
+        let path=root.join("vodka").join("Clips");
+        fs::create_dir_all(&path).unwrap();
+        for file in ["test.mkv","test.png"] { fs::write(path.join(file),b"media").unwrap(); }
+        let original=scan(&root);
+        assert_eq!(original.len(),2);
+        assert!(change_game(&root,&original,Some("../escape")).is_err());
+        change_game(&root,&original,Some("GTA VI")).unwrap();
+        assert!(scan(&root).iter().all(|i|i.game=="GTA VI" && i.path.exists()));
+        change_game(&root,&original[..1],None).unwrap();
+        assert_eq!(scan(&root).iter().filter(|i|i.game=="GTA VI").count(),1);
+        fs::remove_dir_all(root).unwrap();
+    }
     #[test]
     fn recognition() {
         assert_eq!(

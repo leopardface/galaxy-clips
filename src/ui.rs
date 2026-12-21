@@ -203,6 +203,7 @@ struct App {
     cache: HashMap<PathBuf, (f64, Option<eg::TextureHandle>)>,
     player: player::Player,
     marked: Vec<Item>,
+    reassign: Option<(Vec<Item>,String)>,
     batch: Vec<Item>,
     export: Option<Receiver<Res<String>>>,
     remove: Option<Item>,
@@ -298,6 +299,7 @@ impl App {
             cache: HashMap::new(),
             player: Default::default(),
             marked: vec![],
+            reassign: None,
             batch: vec![],
             export: None,
             remove: None,
@@ -881,7 +883,7 @@ impl App {
             });
         });
     }
-    fn capture_header(&mut self, ui: &mut eg::Ui) {
+    fn capture_header(&mut self, ui: &mut eg::Ui, panel: eg::Rect) {
         let live = self.live();
         let ready = self.engine.as_ref().is_some_and(Engine::ready);
         let state = if ready {
@@ -903,22 +905,27 @@ impl App {
         } else { 130. };
         let rect = eg::Rect::from_min_size(ui.next_widget_position(), eg::vec2(ui.available_width(),height));
         ui.painter().rect_filled(rect, 8., bg);
-        if show_art { self.art.hero(ui,&name,rect,bg); }
-        ui.add_space(((height - 54.) * 0.5).max(0.));
-        ui.horizontal(|ui| {
-            let (r, _) = ui.allocate_exact_size(eg::vec2(42.,42.),eg::Sense::hover());
-            ui.painter().rect_filled(r,7.,ui.visuals().window_fill);
-            if let Some(tex)=self.art.texture(&name,art::ICON) { art::paint(ui,tex,r); } else { ui.painter().text(r.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),ui.visuals().text_color()); }
-            ui.vertical(|ui| {
-                ui.label(Text::new(&name).size(23.).strong());
-                ui.horizontal(|ui| {
-                    if ready { let (r,_) = ui.allocate_exact_size(eg::vec2(10.,10.),eg::Sense::hover()); ui.painter().circle_filled(r.center(),4.,ui.visuals().selection.bg_fill); }
-                    ui.label(Text::new(state).strong().color(ui.visuals().selection.bg_fill));
-                    if ready { ui.label("• Replay active"); }
-                });
-            });
-        });
-        ui.add_space((rect.bottom() - ui.next_widget_position().y).max(0.));
+        if show_art {
+            // Bleed only the background through the frame padding. Keep the
+            // title, icon, divider and gallery in their original positions.
+            let clip = ui.clip_rect();
+            ui.set_clip_rect(panel);
+            self.art.hero(ui,&name,gallery::hero_rect(rect,panel.min));
+            ui.set_clip_rect(clip);
+        }
+        let icon=eg::Rect::from_center_size(rect.left_center()+eg::vec2(40.,0.),eg::Vec2::splat(44.));
+        ui.painter().rect_filled(icon,7.,ui.visuals().window_fill);
+        if let Some(tex)=self.art.texture(&name,art::ICON) {
+            art::paint(ui,tex,icon);
+        } else {
+            ui.painter().text(icon.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),ui.visuals().strong_text_color());
+        }
+        let origin=rect.left_center()+eg::vec2(76.,-28.);
+        gallery::outlined(ui,origin,&name,24.,rect.width()-94.);
+        let status=if ready { "CAPTURING  •  Replay active" } else { state };
+        ui.painter().circle_filled(origin+eg::vec2(5.,43.),4.,ui.visuals().selection.bg_fill);
+        gallery::outlined(ui,origin+eg::vec2(16.,33.),status,15.,rect.width()-110.);
+        ui.allocate_exact_size(rect.size(),eg::Sense::hover());
     }
 
     // The sidebar is laid out from the build number upwards.
@@ -1019,12 +1026,16 @@ impl App {
             let (rect,_) = ui.allocate_exact_size(eg::vec2(ui.available_width(),height),eg::Sense::hover());
             let bg=ui.visuals().window_fill;
             ui.painter().rect_filled(rect,10.,bg);
-            if self.cfg.show_game_artwork { self.art.hero(ui,&name,rect,bg); }
+            if self.cfg.show_game_artwork { self.art.hero(ui,&name,gallery::hero_rect(rect,rect.min)); }
             let count=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).count();
             let bytes:u64=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).map(|i|i.bytes).sum();
-            ui.painter().text(rect.left_center()+eg::vec2(18.,-34.),eg::Align2::LEFT_TOP,&name,eg::FontId::proportional(28.),ui.visuals().text_color());
-            ui.painter().text(rect.left_center()+eg::vec2(18.,8.),eg::Align2::LEFT_TOP,format!("{count} files • {:.2} GB",bytes as f64/1e9),eg::FontId::proportional(15.),ui.visuals().text_color());
+            gallery::outlined(ui,rect.left_center()+eg::vec2(18.,-34.),&name,28.,rect.width()-36.);
+            gallery::outlined(ui,rect.left_center()+eg::vec2(18.,8.),&format!("{count} files • {:.2} GB",bytes as f64/1e9),15.,rect.width()-36.);
             ui.horizontal_wrapped(|ui| { for (id,title) in TABS.iter().enumerate() { if button(ui,title,self.tab==id) {self.tab=id; self.marked.clear();} } });
+            if count>0 && ui.button(format!("Change game for all {count} files")).clicked() {
+                let files=self.items.iter().filter(|i|i.game.eq_ignore_ascii_case(&name)).cloned().collect();
+                self.reassign=Some((files,name.clone()));
+            }
             self.filter=name;
             self.gallery(ui);
             return;
@@ -1118,6 +1129,8 @@ impl App {
                 ui.label(format!("{} selected", self.marked.len()));
                 if ui.button("Clear").clicked() {
                     self.marked.clear()
+                } else if ui.button("Change game").clicked() {
+                    self.reassign=Some((self.marked.clone(),String::new()));
                 } else if ui.button("Remove selected").clicked() {
                     self.batch = self.marked.clone();
                     self.remove = self.batch.first().cloned()
@@ -1235,6 +1248,7 @@ impl App {
                     self.batch = vec![i.clone()];
                     self.sharing = Some(i.clone())
                 }
+                Some(Action::ChangeGame) => self.reassign=Some((vec![i.clone()],i.game.clone())),
                 Some(Action::Properties) => {
                     let details = command("ffprobe").args(["-v", "error", "-show_entries", "format=duration,format_name,bit_rate:stream=codec_type,codec_name,width,height,avg_frame_rate,sample_rate,channels", "-of", "default"]).arg(&i.path).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_else(|| "Media metadata unavailable".into());
                     self.properties = Some((i.clone(), details));
@@ -1248,6 +1262,40 @@ impl App {
         });
     }
     fn dialogs(&mut self, ctx: &eg::Context) {
+        if let Some((files,mut game))=self.reassign.take() {
+            eg::SidePanel::right("assign-game").default_width(300.).show(ctx,|ui| {
+                ui.heading("Change game");
+                ui.label(format!("{} files selected",files.len()));
+                ui.weak("Only the library category changes. Files stay in their original folders.");
+                let mut choices=self.game_names.clone();
+                choices.extend(self.art.known_names());
+                choices.extend(self.cfg.custom.split([',',';','\n']).filter_map(|r|r.split_once('=').map(|(_,n)|n.trim().to_owned())));
+                choices.sort_by_key(|n|n.to_lowercase());
+                choices.dedup_by(|a,b|a.eq_ignore_ascii_case(b));
+                eg::ComboBox::from_id_salt("assign-target").selected_text("Select existing game").show_ui(ui,|ui| {
+                    for n in choices { ui.selectable_value(&mut game,n.clone(),n); }
+                });
+                ui.add(eg::TextEdit::singleline(&mut game).hint_text("Or type a game name"));
+                let save=ui.add_enabled(!game.trim().is_empty(),eg::Button::new("Apply game")).clicked();
+                let reset=ui.button("Restore original category").clicked();
+                if ui.button("Cancel").clicked() { return; }
+                if save || reset {
+                    match change_game(self.library_root(),&files,save.then(||game.trim())) {
+                        Ok(())=>{
+                            self.marked.clear();
+                            self.refresh();
+                            let target=if save {game.trim().to_owned()} else {String::new()};
+                            if self.games_view { self.game_detail=target.clone(); }
+                            self.filter=target;
+                            self.status=format!("Updated {} library items",files.len());
+                            return;
+                        }
+                        Err(e)=>self.status=e,
+                    }
+                }
+                self.reassign=Some((files,game));
+            });
+        }
         if let Some(i) = self.sharing.clone() {
             eg::SidePanel::right("share-media").default_width(360.).resizable(true).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = eg::vec2(10., 9.);
@@ -1559,13 +1607,14 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
+        let panel = ctx.available_rect();
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(20))
             .show(ctx, |ui| {
                 if self.settings {
                     self.preferences(ui);
                 } else {
-                    self.capture_header(ui);
+                    self.capture_header(ui,panel);
                     ui.separator();
                     if self.games_view { self.games_library(ui); } else { self.gallery(ui); }
                 }

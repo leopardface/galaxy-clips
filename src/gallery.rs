@@ -8,6 +8,7 @@ pub enum Action {
     Locate,
     Share,
     Remove,
+    ChangeGame,
     Properties,
 }
 
@@ -45,13 +46,14 @@ pub fn preview(ui: &mut Ui) -> (eg::Rect, eg::Response) {
 // Steam library hero, 3840 by 1240. Limit the height on ultrawide monitors.
 pub const HERO_RATIO: f32 = 96.0 / 31.0;
 
-pub fn hero_rect(area: eg::Rect) -> eg::Rect {
-    let width = (area.width() * 0.62).min(area.height() * HERO_RATIO);
-    let height = width / HERO_RATIO;
-    eg::Rect::from_center_size(
-        eg::pos2(area.left() + width * 0.5, area.center().y),
-        eg::vec2(width,height),
-    )
+pub fn hero_rect(content:eg::Rect, edge:eg::Pos2) -> eg::Rect {
+    let width=(content.width()*0.62).min(content.height()*HERO_RATIO);
+    eg::Rect::from_min_max(edge,eg::pos2(content.left()+width,content.bottom()))
+}
+
+fn crop(rect:eg::Rect, aspect:f32) -> eg::Rect {
+    let ratio=rect.width()/rect.height()/aspect;
+    eg::Rect::from_center_size(eg::pos2(0.5,0.5),eg::vec2(ratio.min(1.),(1./ratio).min(1.)))
 }
 
 // Leave a clear area for the action buttons, even on narrow cards.
@@ -63,24 +65,44 @@ fn footer_art(bar: eg::Rect, actions: f32) -> eg::Rect {
     strip
 }
 
-// The artwork sits below the labels. Blend into the actual surface so the
-// right edge disappears on both light and dark themes.
-pub fn fade_right(ui: &Ui, rect: eg::Rect, base: Color32) {
-    let mut mesh = eg::Mesh::default();
-    for (i, (fraction, alpha)) in [(0.28, 0), (0.52, 52), (0.80, 202), (1.0, 255)]
-        .into_iter().enumerate()
-    {
-        let x = rect.left() + fraction * rect.width();
-        let tint = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), alpha);
-        mesh.colored_vertex(eg::pos2(x, rect.top()), tint);
-        mesh.colored_vertex(eg::pos2(x, rect.bottom()), tint);
-        if i > 0 {
-            let n = (i * 2) as u32;
-            mesh.add_triangle(n-2, n, n+1);
-            mesh.add_triangle(n-2, n+1, n-1);
+// Fade the texture itself. A separate overlay can leave a bright pixel
+// along the far edge when its coordinates round differently at fractional DPI.
+pub fn banner_mesh(ui:&Ui, rect:eg::Rect, tex:&eg::TextureHandle, hero:bool) {
+    if rect.width()<=0. || rect.height()<=0. { return; }
+    let uv=crop(rect,tex.size()[0] as f32/tex.size()[1] as f32);
+    let stops = if hero {
+        [(0.,96),(0.28,96),(0.52,76),(0.80,20),(1.,0)]
+    } else {
+        [(0.,52),(0.28,52),(0.53,39),(0.82,9),(1.,0)]
+    };
+    let mut mesh=eg::Mesh::with_texture(tex.id());
+    for (index,(t,alpha)) in stops.into_iter().enumerate() {
+        for v in [0.0_f32,1.0] {
+
+            mesh.vertices.push(eg::epaint::Vertex {
+                pos:rect.min+eg::vec2(rect.width()*t,rect.height()*v),
+                uv:uv.min+eg::vec2(uv.width()*t,uv.height()*v),
+                color:Color32::from_white_alpha(alpha),
+            });
+        }
+        if index>0 {
+            let n=(index*2) as u32;
+            mesh.add_triangle(n-2,n,n+1);
+            mesh.add_triangle(n-2,n+1,n-1);
         }
     }
     ui.painter().add(eg::Shape::mesh(mesh));
+}
+
+pub fn outlined(ui:&Ui, pos:eg::Pos2, text:&str, size:f32, width:f32) {
+    let font=eg::FontId::proportional(size);
+    let mut job=eg::text::LayoutJob::simple_singleline(text.to_owned(),font,Color32::WHITE);
+    job.wrap=eg::text::TextWrapping::truncate_at_width(width.max(1.));
+    let galley=ui.fonts(|f|f.layout_job(job));
+    for (x,y) in [(-1.,0.),(1.,0.),(0.,-1.),(0.,1.),(-1.,1.),(1.,1.),(1.,-1.),(-1.,-1.)] {
+        ui.painter().galley_with_override_text_color(pos+eg::vec2(x,y),galley.clone(),Color32::BLACK);
+    }
+    ui.painter().galley(pos,galley,Color32::WHITE);
 }
 
 pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>) -> Option<Action> {
@@ -89,11 +111,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
     let actions = if photo { 88. } else { 135. };
     let strip = footer_art(bar, actions);
     if let Some(tex) = banner.filter(|_| strip.width() > 0.) {
-        let ratio = (strip.width()/strip.height()) / (tex.size()[0] as f32/tex.size()[1] as f32);
-        let uv = eg::Rect::from_center_size(eg::pos2(0.5,0.5), eg::vec2(ratio.min(1.),(1./ratio).min(1.)));
-        eg::Image::new(tex).uv(uv).corner_radius(8)
-            .tint(Color32::from_white_alpha(52)).paint_at(ui, strip);
-        fade_right(ui, strip, ui.visuals().window_fill);
+        banner_mesh(ui,strip,tex,false);
     }
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
     let name = ui
@@ -138,6 +156,10 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
                 if ui.button("Show in folder").clicked() {
                     action = Some(Action::Locate);
                     ui.close_menu()
+                }
+                if ui.button("Change game").clicked() {
+                    action=Some(Action::ChangeGame);
+                    ui.close_menu();
                 }
                 if ui.button("Properties").clicked() {
                     action = Some(Action::Properties);
@@ -186,13 +208,24 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
 mod tests {
     use super::*;
     #[test]
-    fn hero_keeps_steam_aspect_ratio() {
-        for w in [650., 1280., 1920., 3440.] {
-            let area = eg::Rect::from_min_size(eg::pos2(20.,20.),eg::vec2(w,160.));
-            let hero = hero_rect(area);
-            assert!((hero.width()/hero.height() - 3840.0/1240.0).abs() < 0.001);
-            assert!((hero.left()-area.left()).abs() < 0.001);
-            assert!(area.expand(0.1).contains_rect(hero));
+    fn hero_reaches_panel_edges_without_moving_the_divider() {
+        for width in [650.,1280.,1920.,3440.] {
+            let edge=eg::pos2(210.,0.);
+            let content=eg::Rect::from_min_size(edge+eg::Vec2::splat(20.),eg::vec2(width,160.));
+            let hero=hero_rect(content,edge);
+            assert_eq!(hero.min,edge);
+            assert_eq!(hero.bottom(),content.bottom());
+            assert!(hero.right()<=content.left()+width*0.62);
+            assert!(hero.right()<=content.left()+160.*HERO_RATIO);
+        }
+    }
+    #[test]
+    fn hero_crops_without_stretching() {
+        for w in [320.,650.,1280.,1920.,3440.] {
+            let area=eg::Rect::from_min_size(eg::Pos2::ZERO,eg::vec2(w,160.));
+            let uv=crop(area,HERO_RATIO);
+            assert!((uv.width()/uv.height()*HERO_RATIO-area.width()/area.height()).abs()<0.001);
+            assert!(uv.width()<=1. && uv.height()<=1.);
         }
     }
     #[test]
