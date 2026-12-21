@@ -223,15 +223,28 @@ unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             FillRect(dc, &area, bg);
             DeleteObject(bg);
             let accent = CreateSolidBrush(data.accent);
-            let stripe = RECT { left: 0, top: 0, right: 5, bottom: area.bottom };
+            let stripe = RECT { left: 0, top: 0, right: 4, bottom: area.bottom };
             FillRect(dc, &stripe, accent);
+            let badge = RECT { left: 17, top: 17, right: 57, bottom: 57 };
+            FillRect(dc, &badge, accent);
             DeleteObject(accent);
             SetBkMode(dc, TRANSPARENT as i32);
+            let font = |height, weight| CreateFontW(height,0,0,0,weight,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
+            let title_font = font(-19,600);
+            let small_font = font(-12,500);
+            let old = SelectObject(dc, title_font);
+            let luminance = (data.accent & 255)*299 + ((data.accent>>8)&255)*587 + ((data.accent>>16)&255)*114;
+            SetTextColor(dc, if luminance > 155000 {0} else {0xffffff});
+            let symbol = if data.label == wide("Capture failed") { "!" } else if data.label == wide("Saving clip...") { "…" } else { "✓" };
+            TextOutW(dc, 29, 25, wide(symbol).as_ptr(), 1);
             SetTextColor(dc, data.foreground);
-            let old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-            TextOutW(dc, 20, 12, wide("Galaxy Clips").as_ptr(), 12);
-            TextOutW(dc, 20, 34, data.label.as_ptr(), (data.label.len()-1) as i32);
+            TextOutW(dc, 71, 31, data.label.as_ptr(), (data.label.len()-1) as i32);
+            SelectObject(dc, small_font);
+            SetTextColor(dc, data.accent);
+            TextOutW(dc, 72, 13, wide("GALAXY CLIPS").as_ptr(), 12);
             SelectObject(dc, old);
+            DeleteObject(title_font);
+            DeleteObject(small_font);
         }
         EndPaint(h, &ps);
         return 0;
@@ -344,11 +357,15 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     toast_class.as_ptr(), wide(label).as_ptr(),
                     WS_POPUP,
-                    20, 20, 330, 64, nil(), nil(), instance, nil()
+                    20, 20, 330, 74, nil(), nil(), instance, nil()
                 );
                 if !popup.is_null() {
                     SetWindowLongPtrW(popup, GWLP_USERDATA, &**paint.as_ref().unwrap() as *const ToastPaint as isize);
-                    SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 64, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    let region = windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn(0,0,331,75,16,16);
+                    if !region.is_null() && windows_sys::Win32::Graphics::Gdi::SetWindowRgn(popup,region,1)==0 {
+                        windows_sys::Win32::Graphics::Gdi::DeleteObject(region);
+                    }
+                    SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 74, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     windows_sys::Win32::Graphics::Gdi::UpdateWindow(popup);
                     popup_timer = SetTimer(nil(), 0, 3000, None);
                 } else if !h.is_null() {
