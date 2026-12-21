@@ -299,11 +299,20 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                     wide("STATIC").as_ptr(), wide(label).as_ptr(),
                     WS_POPUP | WS_BORDER | 0x00000001 | 0x00000200,
-                    20, 20, 330, 64, nil(), nil(), nil(), nil()
+                    20, 20, 330, 64, nil(), nil(), instance, nil()
                 );
                 if !popup.is_null() {
-                    ShowWindow(popup, SW_SHOWNOACTIVATE);
+                    SendMessageW(popup, WM_SETFONT, windows_sys::Win32::Graphics::Gdi::GetStockObject(windows_sys::Win32::Graphics::Gdi::DEFAULT_GUI_FONT) as usize, 1);
+                    SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 64, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    windows_sys::Win32::Graphics::Gdi::UpdateWindow(popup);
                     popup_timer = SetTimer(nil(), 0, 3000, None);
+                } else if !h.is_null() {
+                    let mut notice = icon;
+                    notice.uFlags = NIF_INFO;
+                    for (dst, src) in notice.szInfoTitle.iter_mut().zip(wide("Galaxy Clips")) { *dst = src; }
+                    for (dst, src) in notice.szInfo.iter_mut().zip(wide(label)) { *dst = src; }
+                    notice.dwInfoFlags = NIIF_INFO;
+                    Shell_NotifyIconW(NIM_MODIFY, &notice);
                 }
                 continue;
             }
@@ -331,6 +340,8 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        if popup_timer != 0 { KillTimer(nil(), popup_timer); }
+        if !popup.is_null() { DestroyWindow(popup); }
         Shell_NotifyIconW(NIM_DELETE, &icon);
         if !h.is_null() { DestroyWindow(h); }
     });
