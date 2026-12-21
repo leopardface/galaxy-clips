@@ -122,7 +122,7 @@ pub fn chime(shot: bool) {
     std::thread::spawn(move || unsafe {
         if PlaySoundW(sound.as_ptr().cast(), nil(), SND_MEMORY | SND_NODEFAULT) == 0 {
             if windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0xFFFFFFFF) == 0 {
-                Beep(if shot { 1050 } else { 750 }, 160);
+                windows_sys::Win32::System::Diagnostics::Debug::Beep(if shot { 1050 } else { 750 }, 160);
             }
         }
     });
@@ -203,8 +203,35 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
     DefWindowProcW(h, msg, wp, lp)
 }
+static TOAST_GAME: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub fn toast_game(name: Option<String>) {
+    if let Ok(mut game) = TOAST_GAME.lock() { *game = name; }
+}
+fn toast_art(name: &str, bg: u32) -> Option<Vec<u8>> {
+    use sha2::{Digest,Sha256};
+    let dir = config_path().with_file_name("Artwork").join(format!("{:x}",Sha256::digest(name.trim().to_lowercase().as_bytes())));
+    for file in ["custom-2","steam-2"] {
+        let path=dir.join(file);
+        let Ok(bytes)=std::fs::read(path) else {continue};
+        let Ok(im)=image::load_from_memory(&bytes) else {continue};
+        let im=im.resize_to_fill(330,90,image::imageops::FilterType::Triangle).to_rgb8();
+        let mut pixels=Vec::with_capacity(330*90*4);
+        for (x,_,p) in im.enumerate_pixels() {
+            let t=((x as f32-100.)/230.).clamp(0.,1.)*0.55;
+            for (v,shift) in [(p[2],16),(p[1],8),(p[0],0)] {
+                pixels.push((v as f32*t+((bg>>shift)&255) as f32*(1.-t)) as u8);
+            }
+            pixels.push(0);
+        }
+        return Some(pixels);
+    }
+    None
+}
 struct ToastPaint {
     label: Vec<u16>,
+    game: Vec<u16>,
+    art: Option<Vec<u8>>,
+    started: std::time::Instant,
     background: u32,
     foreground: u32,
     accent: u32,
@@ -222,11 +249,21 @@ unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let bg = CreateSolidBrush(data.background);
             FillRect(dc, &area, bg);
             DeleteObject(bg);
+            if let Some(pixels)=&data.art {
+                let mut info: BITMAPINFO=zeroed();
+                info.bmiHeader.biSize=std::mem::size_of::<BITMAPINFOHEADER>() as u32;
+                info.bmiHeader.biWidth=330; info.bmiHeader.biHeight=-90;
+                info.bmiHeader.biPlanes=1; info.bmiHeader.biBitCount=32;
+                StretchDIBits(dc,0,0,330,90,0,0,330,90,pixels.as_ptr().cast(),&info,DIB_RGB_COLORS,SRCCOPY);
+            }
             let accent = CreateSolidBrush(data.accent);
             let stripe = RECT { left: 0, top: 0, right: 4, bottom: area.bottom };
             FillRect(dc, &stripe, accent);
             let badge = RECT { left: 17, top: 17, right: 57, bottom: 57 };
             FillRect(dc, &badge, accent);
+            let progress=1.-(data.started.elapsed().as_secs_f32()/3.).clamp(0.,1.);
+            let timer=RECT {left:12,top:area.bottom-4,right:12+((area.right-24) as f32*progress) as i32,bottom:area.bottom-2};
+            FillRect(dc,&timer,accent);
             DeleteObject(accent);
             SetBkMode(dc, TRANSPARENT as i32);
             let font = |height, weight| CreateFontW(height,0,0,0,weight,0,0,0,1,0,0,5,0,wide("Segoe UI").as_ptr());
@@ -235,13 +272,15 @@ unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let old = SelectObject(dc, title_font);
             let luminance = (data.accent & 255)*299 + ((data.accent>>8)&255)*587 + ((data.accent>>16)&255)*114;
             SetTextColor(dc, if luminance > 155000 {0} else {0xffffff});
-            let symbol = if data.label == wide("Capture failed") { "!" } else if data.label == wide("Saving clip...") { "…" } else { "✓" };
+            let symbol = if data.label == wide("Capture failed") { "!" } else if data.label == wide("Saving clip...") { "…" } else if data.label == wide("Screenshot taken") { "▣" } else { "✓" };
             TextOutW(dc, 29, 25, wide(symbol).as_ptr(), 1);
             SetTextColor(dc, data.foreground);
             TextOutW(dc, 71, 31, data.label.as_ptr(), (data.label.len()-1) as i32);
             SelectObject(dc, small_font);
             SetTextColor(dc, data.accent);
             TextOutW(dc, 72, 13, wide("GALAXY CLIPS").as_ptr(), 12);
+            SetTextColor(dc,data.foreground);
+            TextOutW(dc,72,57,data.game.as_ptr(),(data.game.len()-1) as i32);
             SelectObject(dc, old);
             DeleteObject(title_font);
             DeleteObject(small_font);
@@ -352,22 +391,25 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                 if msg.wParam <= 1 { chime(msg.wParam == 1); }
                 let visuals = ctx.style().visuals.clone();
                 let rgb = |c: eframe::egui::Color32| c.r() as u32 | ((c.g() as u32)<<8) | ((c.b() as u32)<<16);
-                paint = Some(Box::new(ToastPaint { label: wide(label), background: rgb(visuals.window_fill), foreground: rgb(visuals.strong_text_color()), accent: rgb(visuals.selection.bg_fill) }));
+                let game=TOAST_GAME.lock().ok().and_then(|g|g.clone()).unwrap_or_default();
+                let background=rgb(visuals.window_fill);
+                paint = Some(Box::new(ToastPaint { label: wide(label), game: wide(&game), art: toast_art(&game,background), started: std::time::Instant::now(), background, foreground: rgb(visuals.strong_text_color()), accent: rgb(visuals.selection.bg_fill) }));
                 popup = CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                     toast_class.as_ptr(), wide(label).as_ptr(),
                     WS_POPUP,
-                    20, 20, 330, 74, nil(), nil(), instance, nil()
+                    20, 20, 330, 90, nil(), nil(), instance, nil()
                 );
                 if !popup.is_null() {
                     SetWindowLongPtrW(popup, GWLP_USERDATA, &**paint.as_ref().unwrap() as *const ToastPaint as isize);
-                    let region = windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn(0,0,331,75,16,16);
+                    let region = windows_sys::Win32::Graphics::Gdi::CreateRoundRectRgn(0,0,331,91,16,16);
                     if !region.is_null() && windows_sys::Win32::Graphics::Gdi::SetWindowRgn(popup,region,1)==0 {
                         windows_sys::Win32::Graphics::Gdi::DeleteObject(region);
                     }
-                    SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 74, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    SetLayeredWindowAttributes(popup,0,255,LWA_ALPHA);
+                    SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 90, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     windows_sys::Win32::Graphics::Gdi::UpdateWindow(popup);
-                    popup_timer = SetTimer(nil(), 0, 3000, None);
+                    popup_timer = SetTimer(nil(), 0, 50, None);
                 } else if !h.is_null() {
                     let mut notice = icon;
                     notice.uFlags = NIF_INFO;
@@ -379,6 +421,15 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                 continue;
             }
             if msg.message == WM_TIMER && msg.hwnd.is_null() && msg.wParam == popup_timer {
+                if paint.as_ref().is_some_and(|p|p.started.elapsed().as_millis()<3000) {
+                    if !popup.is_null() {
+                        let ms=paint.as_ref().unwrap().started.elapsed().as_millis() as f32;
+                        let alpha=(ms/150.).min((3000.-ms)/220.).clamp(0.,1.);
+                        SetLayeredWindowAttributes(popup,0,(alpha*255.) as u8,LWA_ALPHA);
+                        windows_sys::Win32::Graphics::Gdi::InvalidateRect(popup,nil(),0);
+                    }
+                    continue;
+                }
                 KillTimer(nil(), msg.wParam);
                 popup_timer = 0;
                 if !popup.is_null() { DestroyWindow(popup); popup = nil(); }
