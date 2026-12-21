@@ -10,6 +10,14 @@ use std::{
     thread,
     time::Instant,
 };
+const THEMES: [(&str,[u8;3],[u8;3],[u8;3]);8] = [
+("Galaxy Red",[16,16,18],[32,32,36],[237,35,69]),("Midnight Blue",[12,18,32],[25,36,58],[64,138,255]),("Amethyst",[21,14,32],[41,28,56],[163,106,255]),("Emerald",[12,23,19],[23,44,35],[36,201,139]),("Arctic",[16,27,34],[28,48,58],[64,213,238]),("Carbon",[16,16,16],[36,36,36],[161,161,170]),("Sunset",[28,18,16],[50,34,29],[255,136,62]),("Windows Light",[242,243,245],[255,255,255],[0,120,212])];
+fn palette(id:usize)->eg::Visuals {
+    let (_,b,p,a)=THEMES[id.min(7)];
+    let rgb=|c:[u8;3]| Color::from_rgb(c[0],c[1],c[2]);
+    let mut v=if id==7 {eg::Visuals::light()} else {eg::Visuals::dark()};
+    v.panel_fill=rgb(b); v.window_fill=rgb(p); v.selection.bg_fill=rgb(a); v.widgets.active.bg_fill=rgb(a); v.hyperlink_color=rgb(a); v
+}
 const RED: Color = Color::from_rgb(225, 37, 67);
 const PANEL: Color = Color::from_rgb(23, 23, 27);
 const MUTED: Color = Color::from_rgb(174, 174, 186);
@@ -18,13 +26,23 @@ fn button(ui: &mut eg::Ui, label: &str, active: bool) -> bool {
     ui.add(
         eg::Button::new(Text::new(label).strong().color(Color::WHITE))
             .min_size(eg::vec2(0., 34.))
-            .fill(if active { RED } else { Color::from_gray(46) })
+            .fill(if active { ui.visuals().selection.bg_fill } else { ui.visuals().widgets.inactive.bg_fill })
             .corner_radius(7),
     )
     .clicked()
 }
 fn clip_timestamp(date: std::time::SystemTime) -> String {
     let secs = date.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+    unsafe {
+        use windows_sys::Win32::{Foundation::{FILETIME,SYSTEMTIME},System::Time::{FileTimeToSystemTime,SystemTimeToTzSpecificLocalTime}};
+        let ticks = (secs + 11644473600) * 10000000;
+        let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft,&mut utc)!=0 && SystemTimeToTzSpecificLocalTime(std::ptr::null(),&utc,&mut local)!=0 {
+            return format!("{:02}/{:02}/{:04} {:02}:{:02}",local.wDay,local.wMonth,local.wYear,local.wHour,local.wMinute);
+        }
+    }
     let days = (secs / 86400) as i64;
     let z = days + 719468;
     let era = z / 146097;
@@ -76,9 +94,10 @@ fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
 }
 fn game_artwork(name: &str) -> Option<eg::ColorImage> {
     use std::io::Read;
-    let cache = config_path().with_file_name("artwork");
+    let cache = config_path().with_file_name("GameCache");
     let key: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
-    let file = cache.join(format!("{key}.jpg"));
+    let cache = cache.join(key);
+    let file = cache.join("artwork.jpg");
     let decode = |bytes: &[u8]| {
         let b = image::load_from_memory(bytes).ok()?.thumbnail(1200, 600).to_rgba8();
         Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize], &b))
@@ -86,11 +105,13 @@ fn game_artwork(name: &str) -> Option<eg::ColorImage> {
     if let Ok(bytes) = fs::read(&file) { if let Some(im) = decode(&bytes) { return Some(im); } }
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).build();
     let data: serde_json::Value = agent.get("https://store.steampowered.com/api/storesearch/").query("term",name).query("l","english").query("cc","US").call().ok()?.into_json().ok()?;
-    let entry = data["items"].as_array()?.iter().find(|v| v["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(name)))?;
+    let items = data["items"].as_array()?;
+    let norm = |s:&str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let entry = items.iter().find(|v| v["name"].as_str().is_some_and(|n| norm(n)==norm(name))).or_else(|| items.iter().find(|v| v["name"].as_str().is_some_and(|n| norm(n).starts_with(&norm(name)))))?;
     let id = entry["id"].as_u64()?;
     let url = format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg");
     let mut bytes = Vec::new();
-    agent.get(&url).call().ok()?.into_reader().take(8*1024*1024).read_to_end(&mut bytes).ok()?;
+    agent.get(&url).call().or_else(|_|agent.get(&format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/header.jpg")).call()).ok()?.into_reader().take(8*1024*1024).read_to_end(&mut bytes).ok()?;
     let im = decode(&bytes)?;
     let _ = fs::create_dir_all(cache);
     let _ = fs::write(file,bytes);
@@ -176,6 +197,7 @@ struct App {
     share_after_export: bool,
     recording_key: Option<usize>,
     held_clip: Option<std::path::PathBuf>,
+    game_edit: Option<usize>,
     artwork: HashMap<String, Option<eg::TextureHandle>>,
     artwork_tx: Sender<(String, Option<eg::ColorImage>)>,
     artwork_rx: Receiver<(String, Option<eg::ColorImage>)>,
@@ -267,6 +289,7 @@ impl App {
             share_after_export: false,
             recording_key: None,
             held_clip: None,
+            game_edit: None,
             artwork: HashMap::new(), artwork_tx, artwork_rx,
 
             tray: true,
@@ -516,7 +539,7 @@ impl App {
         ui.colored_label(MUTED, "Personalise Galaxy Clips");
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            for (id, title) in ["General", "Capture", "Export", "Sharing", "Updates"].iter().enumerate() {
+            for (id, title) in ["General", "Capture", "Export", "Sharing", "Updates", "Custom Games"].iter().enumerate() {
                 if button(ui, title, self.settings_page == id) { self.settings_page = id; }
             }
         });
@@ -530,7 +553,7 @@ impl App {
             });
         });
         eg::ScrollArea::vertical().id_salt("settings-pages").show(ui, |ui| {
-            eg::Frame::new().fill(PANEL).corner_radius(10).inner_margin(18).show(ui, |ui| {
+            eg::Frame::new().fill(ui.visuals().window_fill).corner_radius(10).inner_margin(18).show(ui, |ui| {
                 ui.set_min_width((ui.available_width() - 2.).max(0.));
                 ui.spacing_mut().item_spacing = eg::vec2(10., 12.);
                 match self.settings_page {
@@ -556,6 +579,15 @@ impl App {
             );
         });
 
+        ui.separator();
+        ui.heading("Themes");
+        ui.horizontal_wrapped(|ui| {
+            for (id,(name,_,_,a)) in THEMES.iter().enumerate() {
+                if ui.selectable_label(self.draft.theme==id,*name).clicked() { self.draft.theme=id; }
+                let (r,_) = ui.allocate_exact_size(eg::vec2(12.,12.),eg::Sense::hover());
+                ui.painter().rect_filled(r,3.,Color::from_rgb(a[0],a[1],a[2]));
+            }
+        });
         ui.separator();
         ui.heading("Keyboard shortcuts");
         for id in 0..2 {
@@ -620,19 +652,6 @@ impl App {
             d.root = root.into()
         }
         ui.checkbox(&mut d.auto, "Start replay when a recognised game opens");
-        ui.heading("Custom games");
-        let mut games: Vec<(String,String)> = d.custom.split(',').filter_map(|s| s.split_once('=')).map(|(p,n)| (p.trim().into(),n.trim().into())).collect();
-        let mut remove = None;
-        for (id,(process,name)) in games.iter_mut().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add(eg::TextEdit::singleline(process).desired_width(180.).hint_text("process.exe"));
-                ui.add(eg::TextEdit::singleline(name).desired_width(180.).hint_text("Game display name"));
-                if ui.small_button("Remove").clicked() { remove = Some(id); }
-            });
-        }
-        if let Some(id) = remove { games.remove(id); }
-        if ui.button("Add game").clicked() { games.push((String::new(),String::new())); }
-        d.custom = games.iter().map(|(p,n)| format!("{p}={n}")).collect::<Vec<_>>().join(",");
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Source");
@@ -685,6 +704,29 @@ impl App {
             "Replay memory limit 2 GB. A high bitrate may shorten long replays.",
         );
 
+                    }
+                    5 => {
+        ui.heading("Custom Games");
+        let mut games: Vec<(String,String)> = self.draft.custom.split([',',';','\n']).filter(|s| !s.is_empty()).map(|s| { let (p,n)=s.split_once('=').unwrap_or((s,s)); (p.trim().into(),n.trim().into()) }).collect();
+        let mut remove = None;
+        for (id,(process,name)) in games.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.strong(if name.is_empty() {"New game"} else {name.as_str()});
+                if ui.button("Edit").clicked() { self.game_edit = Some(id); }
+            });
+            if self.game_edit == Some(id) {
+                ui.label("Executable"); ui.text_edit_singleline(process);
+                ui.label("Display name"); ui.text_edit_singleline(name);
+                ui.horizontal(|ui| {
+                    if ui.button("Save").clicked() && !process.trim().is_empty() && !name.trim().is_empty() { self.game_edit = None; }
+                    if ui.button("Remove").clicked() { remove = Some(id); }
+                });
+            }
+            ui.separator();
+        }
+        if let Some(id)=remove { games.remove(id); self.game_edit=None; }
+        if ui.button("+ Add game").clicked() { self.game_edit=Some(games.len()); games.push((String::new(),String::new())); }
+        self.draft.custom=games.iter().map(|(p,n)|format!("{p}={n}")).collect::<Vec<_>>().join(",");
                     }
                     2 => {
         ui.heading("Export");
@@ -1103,7 +1145,7 @@ impl App {
                 }
             }
             use gallery::Action;
-            match gallery::footer(ui, &i.game, &clip_timestamp(i.date), i.tab == 3) {
+            match gallery::footer(ui, &i.game, &format!("{}\n{:.2} MB",clip_timestamp(i.date),i.bytes as f64 / 1e6), i.tab == 3) {
                 Some(Action::Filter) => self.filter = i.game.clone(),
                 Some(Action::Trim) => { self.player.open(ui.ctx(), i.clone(), sec, false); self.player.edit = self.cfg.export_edit.clone(); },
                 Some(Action::Locate) => {
@@ -1333,6 +1375,7 @@ impl eframe::App for App {
             });
             return;
         }
+        ctx.set_visuals(palette(if self.settings {self.draft.theme} else {self.cfg.theme}));
         self.poll(ctx);
         if ctx.input(|i| i.viewport().close_requested()) && !self.quit && self.tray {
             ctx.send_viewport_cmd(View::CancelClose);
@@ -1344,14 +1387,14 @@ impl eframe::App for App {
         }
         if self.player.item.is_some() {
             eg::CentralPanel::default()
-                .frame(eg::Frame::new().fill(DARK).inner_margin(15))
+                .frame(eg::Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(15))
                 .show(ctx, |ui| self.view_media(ui));
             return;
         }
         eg::SidePanel::left("navigation")
             .resizable(false)
             .exact_width(210.)
-            .frame(eg::Frame::new().fill(PANEL).inner_margin(16))
+            .frame(eg::Frame::new().fill(ctx.style().visuals.window_fill).inner_margin(16))
             .show(ctx, |ui| {
                 ui.vertical(|ui| {
                         ui.horizontal(|ui| {
@@ -1416,7 +1459,7 @@ impl eframe::App for App {
                     });
             });
         eg::TopBottomPanel::bottom("info")
-            .frame(eg::Frame::new().fill(PANEL).inner_margin(12))
+            .frame(eg::Frame::new().fill(ui.visuals().window_fill).inner_margin(12))
             .show(ctx, |ui| {
                 ui.label(&self.status);
                 if !self.warning.is_empty() {
@@ -1425,7 +1468,7 @@ impl eframe::App for App {
             });
         self.dialogs(ctx);
         eg::CentralPanel::default()
-            .frame(eg::Frame::new().fill(DARK).inner_margin(20))
+            .frame(eg::Frame::new().fill(ctx.style().visuals.panel_fill).inner_margin(20))
             .show(ctx, |ui| {
                 if self.settings {
                     self.preferences(ui);

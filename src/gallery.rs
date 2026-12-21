@@ -28,7 +28,7 @@ pub fn grid<T>(ui: &mut Ui, items: &[T], mut draw: impl FnMut(&mut Ui, &T)) {
                         eg::Frame::new()
                             .inner_margin(10)
                             .corner_radius(12)
-                            .fill(Color32::from_rgb(24, 24, 29))
+                            .fill(col.visuals().window_fill)
                             .show(col, |ui| {
                                 ui.spacing_mut().item_spacing.y = 8.;
                                 draw(ui, item);
@@ -44,7 +44,7 @@ pub fn preview(ui: &mut Ui) -> (eg::Rect, eg::Response) {
 }
 pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<Action> {
     let mut action = None;
-    let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 36.), eg::Sense::hover());
+    let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 50.), eg::Sense::hover());
     let actions = if photo { 88. } else { 135. };
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
     let name = ui
@@ -54,7 +54,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
     let ink = if name.hovered() {
         Color32::from_rgb(255, 103, 125)
     } else {
-        Color32::from_gray(244)
+        ui.visuals().text_color()
     };
     let mut job = eg::text::LayoutJob::simple_singleline(
         game.replace(['\n', '\r'], " "),
@@ -69,7 +69,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
         eg::Align2::LEFT_BOTTOM,
         timestamp,
         eg::FontId::proportional(12.),
-        Color32::from_gray(172),
+        ui.visuals().weak_text_color(),
     );
     if name.clicked() {
         action = Some(Action::Filter)
@@ -197,7 +197,7 @@ mod tests {
                         "screen={screen} {card:?} past {limit}"
                     );
                     assert!(
-                        (40.0..=48.0).contains(&(card.bottom() - preview.bottom())),
+                        (54.0..=62.0).contains(&(card.bottom() - preview.bottom())),
                         "screen={screen} {card:?} {preview:?}"
                     );
                     assert!((preview.width() - cards[0].0.width()).abs() < 1.5);
