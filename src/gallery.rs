@@ -99,16 +99,11 @@ pub fn outlined(ui:&Ui, pos:eg::Pos2, text:&str, size:f32, width:f32) {
     let mut job=eg::text::LayoutJob::simple_singleline(text.to_owned(),font,Color32::WHITE);
     job.wrap=eg::text::TextWrapping::truncate_at_width(width.max(1.));
     let galley=ui.fonts(|f|f.layout_job(job));
-    let radius = if size >= 20. { 2.5_f32 } else { 1.75_f32 };
-    ui.painter().galley_with_override_text_color(pos+eg::vec2(0.,2.5),galley.clone(),Color32::from_black_alpha(190));
-    for step in 0..24 {
-        let angle = step as f32 * std::f32::consts::TAU / 24.;
-        let direction = eg::vec2(angle.cos(),angle.sin());
-        for distance in [radius * 0.5, radius] {
-            ui.painter().galley_with_override_text_color(pos+direction*distance,galley.clone(),Color32::BLACK);
-        }
-    }
-    ui.painter().galley(pos,galley,Color32::WHITE);
+    let ink = if size >= 20. { Color32::WHITE } else { Color32::from_gray(230) };
+    let p = ui.painter();
+    p.galley_with_override_text_color(pos+eg::vec2(0.,2.),galley.clone(),Color32::from_black_alpha(150));
+    p.galley_with_override_text_color(pos+eg::vec2(0.,1.),galley.clone(),Color32::from_black_alpha(95));
+    p.galley_with_override_text_color(pos,galley,ink);
 }
 
 pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>) -> Option<Action> {
@@ -120,14 +115,9 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
         banner_mesh(ui,strip,tex,false);
     }
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
-    let name = ui
-        .interact(title, ui.auto_id_with("filter"), eg::Sense::click())
-        .on_hover_cursor(eg::CursorIcon::PointingHand)
-        .on_hover_text(game);
+    ui.interact(title, ui.auto_id_with("game-label"), eg::Sense::hover()).on_hover_text(game);
     let ink = if banner.is_some() {
         ui.visuals().strong_text_color()
-    } else if name.hovered() {
-        ui.visuals().selection.bg_fill
     } else {
         ui.visuals().text_color()
     };
@@ -146,9 +136,6 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
         eg::FontId::proportional(12.),
         if banner.is_some() { ui.visuals().strong_text_color() } else { ui.visuals().weak_text_color() },
     );
-    if name.clicked() {
-        action = Some(Action::Filter)
-    }
     let right = eg::Rect::from_min_max(eg::pos2(bar.right() - actions, bar.top()), bar.max);
     ui.scope_builder(
         eg::UiBuilder::new()
