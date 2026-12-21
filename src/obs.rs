@@ -91,6 +91,7 @@ pub struct Engine {
     full: P,
     pub name: String,
     root: PathBuf,
+    recording_format: String,
     canvas: [u32; 2],
     initialized: bool,
 }
@@ -129,6 +130,7 @@ impl Engine {
                 full: nil(),
                 name: String::new(),
                 root: c.root.clone(),
+                recording_format: c.recording_format.clone(),
                 canvas: c.canvas,
                 initialized: false,
             };
@@ -264,7 +266,7 @@ impl Engine {
         (b.obs_encoder_set_audio)(self.a, (b.obs_get_audio)());
         let dir = self.dir(0)?;
         SAVED.store(false, Ordering::Release);
-        self.replay=self.output("replay_buffer",json!({"directory":dir,"format":"Replay %CCYY-%MM-%DD %hh-%mm-%ss","extension":"mkv","max_time_sec":c.seconds,"max_size_mb":2048}))?;
+        self.replay=self.output("replay_buffer",json!({"directory":dir,"format":"Replay %CCYY-%MM-%DD %hh-%mm-%ss","extension":c.recording_format,"max_time_sec":c.seconds,"max_size_mb":2048}))?;
         Ok(())
     }
     fn dir(&self, tab: usize) -> Res<PathBuf> {
@@ -341,7 +343,7 @@ impl Engine {
             if !self.ready() {
                 return Err("Waiting for game video".into());
             }
-            let p = self.dir(2)?.join(format!("Session-{}.mkv", stamp()));
+            let p = self.dir(2)?.join(format!("Session-{}.{}", stamp(), self.recording_format));
             self.full = self.output("ffmpeg_muxer", json!({"path":p}))?;
             Ok("Recording full session".into())
         }

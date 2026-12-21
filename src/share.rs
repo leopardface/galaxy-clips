@@ -79,7 +79,11 @@ pub fn add(list: &mut Vec<Destination>, name: &str, url: &str, user: &str) -> Re
     list.push(dest);
     save(list)
 }
+pub fn discord_format(item: &Item) -> bool {
+    item.path.extension().and_then(|x| x.to_str()).is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "mp4" | "png" | "jpg" | "jpeg"))
+}
 pub fn send(dest: Destination, item: Item) -> Res<String> {
+    if !discord_format(&item) { return Err("Discord video uploads require MP4".into()); }
     if fs::metadata(&item.path).map_err(err)?.len() > 20 * 1024 * 1024 {
         return Err("Discord limit in Galaxy Clips is 20 MB".into());
     }

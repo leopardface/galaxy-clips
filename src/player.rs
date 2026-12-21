@@ -150,7 +150,7 @@ impl Player {
         self.item = Some(item);
         if !photo {
             self.editing = !play;
-            self.seek(0., play)
+            self.seek(0., true)
         }
     }
     fn stop(&mut self) {

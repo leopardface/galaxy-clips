@@ -39,6 +39,7 @@ struct Config {
     startup: bool,
     minimized: bool,
     notifications: bool,
+    recording_format: String,
 }
 fn config_path() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
@@ -66,6 +67,7 @@ impl Default for Config {
             startup: false,
             minimized: false,
             notifications: true,
+            recording_format: "mp4".into(),
         }
     }
 }

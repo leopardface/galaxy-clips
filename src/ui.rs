@@ -532,6 +532,11 @@ impl App {
         });
         ui.add_space(8.);
         let d = &mut self.draft;
+        ui.label("Recording format");
+        eg::ComboBox::from_id_salt("recording-format").selected_text(d.recording_format.to_uppercase()).show_ui(ui, |ui| {
+            for (ext, label) in [("mp4", "MP4"), ("mkv", "MKV"), ("mov", "MOV")] { ui.selectable_value(&mut d.recording_format, ext.to_owned(), label); }
+        });
+        ui.weak("MP4 is required for Discord video sharing. MKV is safer if recording is interrupted.");
         ui.label("Library folder");
         let mut root = d.root.to_string_lossy().into_owned();
         if ui
@@ -1002,12 +1007,13 @@ impl App {
                 if self.batch.iter().any(|x| x.bytes > 20 * 1024 * 1024) {
                     ui.label("Trim to 20 MB or less for Discord.");
                 }
+                if self.batch.iter().any(|x| !share::discord_format(x)) { ui.colored_label(Color::LIGHT_RED, "Discord video uploads require MP4."); }
                 let mut forget = None;
                 for (id, dest) in self.destinations.iter().enumerate() {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                self.batch.iter().all(|x| x.bytes <= 20 * 1024 * 1024)
+                                self.batch.iter().all(|x| x.bytes <= 20 * 1024 * 1024 && share::discord_format(x))
                                     && self.export.is_none(),
                                 eg::Button::new(format!("Send to {}", dest.name)).fill(Color::from_rgb(70, 80, 165)).min_size(eg::vec2(280., 36.)),
                             )
@@ -1257,16 +1263,17 @@ impl eframe::App for App {
                                 );
                             library_icon(ui, response.rect, id, if active { Color::LIGHT_RED } else { MUTED });
                             if response.clicked() {
+                                if self.tab != id { self.filter.clear(); self.marked.clear(); }
                                 self.tab = id;
                                 self.settings = false;
                             }
                         }
+                        ui.add_space((ui.available_height() - if self.updater.available() { 215. } else { 185. }).max(0.));
                         ui.separator();
                         if ui.add_sized([ui.available_width(), 36.], eg::Button::new("⚙  Settings").fill(if self.settings { RED } else { Color::TRANSPARENT }).corner_radius(8)).clicked() {
                             self.draft = self.cfg.clone();
                             self.settings = true
                         }
-                        ui.add_space((ui.available_height() - if self.updater.available() { 165. } else { 135. }).max(0.));
                         ui.separator();
                         ui.colored_label(MUTED, "REPLAY HOTKEY");
                         ui.label(
