@@ -30,21 +30,35 @@ fn steam_id(data: &Value, name: &str) -> Option<u64> {
     hits.next().is_none().then_some(id)
 }
 
-fn decode(bytes: &[u8], slot: usize) -> Option<eg::ColorImage> {
+// Check the original dimensions before cropping. Older builds cached header
+// bytes under the cover key, so filenames alone cannot identify artwork.
+fn matches_slot(slot: usize, w: u32, h: u32) -> bool {
+    if w == 0 || h == 0 { return false; }
+    match slot {
+        ICON => w == h,
+        COVER => (0.55..=0.80).contains(&(w as f32 / h as f32)),
+        BANNER => w > h,
+        _ => false,
+    }
+}
+
+fn decode(bytes: &[u8], slot: usize, automatic: bool) -> Option<eg::ColorImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);
     limits.max_image_height = Some(8192);
     limits.max_alloc = Some(192 * 1024 * 1024);
     reader.limits(limits);
-    let (w,h) = [(128,128),(480,720),(1600,600)][slot];
-    let b = reader.decode().ok()?.resize_to_fill(w,h,image::imageops::FilterType::Triangle).to_rgba8();
+    let (w,h) = [(128,128),(480,720),(1536,496)][slot];
+    let image = reader.decode().ok()?;
+    if automatic && !matches_slot(slot,image.width(),image.height()) { return None; }
+    let b = image.resize_to_fill(w,h,image::imageops::FilterType::Triangle).to_rgba8();
     Some(eg::ColorImage::from_rgba_unmultiplied([w as usize,h as usize], &b))
 }
 
-fn read_image(path: &Path, slot: usize) -> Option<eg::ColorImage> {
+fn read_image(path: &Path, slot: usize, automatic: bool) -> Option<eg::ColorImage> {
     if path.metadata().ok()?.len() > 24*1024*1024 { return None; }
-    decode(&fs::read(path).ok()?, slot)
+    decode(&fs::read(path).ok()?, slot, automatic)
 }
 
 fn manual(name: &str, slot: usize) -> PathBuf {
@@ -68,7 +82,7 @@ if ($d.ShowDialog() -eq 'OK') { [Console]::Write($d.FileName) }
         return Err("Choose an image under 24 MB".into());
     }
     let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let image = decode(&bytes,slot).ok_or("Cannot read image. Try PNG or JPEG up to 8192 pixels.")?;
+    let image = decode(&bytes,slot,false).ok_or("Cannot read image. Try PNG or JPEG up to 8192 pixels.")?;
     let file = manual(name,slot);
     let temp = file.with_extension("tmp");
     fs::create_dir_all(directory(name)).and_then(|_| fs::write(&temp,bytes))
@@ -103,8 +117,7 @@ if($icon){$bitmap=$icon.ToBitmap();$bitmap.Save($env:GALAXY_ICON_OUT,[System.Dra
 "#;
         let _=Command::new("powershell.exe").creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",script]).env("GALAXY_ICON_EXE",exe).env("GALAXY_ICON_GAME",name).env("GALAXY_ICON_OUT",&file).output().ok()?;
     }
-    let b=image::open(file).ok()?.thumbnail(96,96).to_rgba8();
-    Some(eg::ColorImage::from_rgba_unmultiplied([b.width() as usize,b.height() as usize],&b))
+    read_image(&file,ICON,true)
 }
 
 // Read the manifest for the actual install directory, including secondary Steam libraries.
@@ -130,18 +143,24 @@ fn installed_id(exe: &str, name: &str) -> Option<u64> {
 fn steam_cache(id: u64, slot: usize) -> Option<eg::ColorImage> {
     let root = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?)
         .join("Steam").join("appcache").join("librarycache");
-    let asset = if slot == COVER { "library_600x900" } else { "library_hero" };
+    let asset = match slot {
+        ICON => "icon",
+        COVER => "library_600x900",
+        BANNER => "library_hero",
+        _ => return None,
+    };
     for file in [root.join(format!("{id}_{asset}.jpg")),root.join(id.to_string()).join(format!("{asset}.jpg"))] {
-        if let Some(im) = read_image(&file,slot) { return Some(im); }
+        if let Some(im) = read_image(&file,slot,true) { return Some(im); }
     }
     let files = fs::read_dir(root.join(id.to_string())).ok()?;
     for entry in files.flatten() {
         let file = entry.path();
         if !file.is_file() { continue; }
         let Ok((w,h)) = image::image_dimensions(&file) else { continue };
-        if (slot == COVER && w >= 300 && u64::from(w)*3 == u64::from(h)*2) ||
+        if (slot == ICON && w == h && matches!(w,32|64|128|256)) ||
+           (slot == COVER && w >= 300 && u64::from(w)*3 == u64::from(h)*2) ||
            (slot == BANNER && w >= 960 && w as f32 / h as f32 > 2.6) {
-            if let Some(im) = read_image(&file,slot) { return Some(im); }
+            if let Some(im) = read_image(&file,slot,true) { return Some(im); }
         }
     }
     None
@@ -153,7 +172,7 @@ fn fetch(agent: &ureq::Agent, url: &str, slot: usize, file: &Path) -> Option<eg:
     if url.scheme() != "https" || !(host.ends_with(".steamstatic.com") || host.ends_with(".steamusercontent.com")) { return None; }
     let mut bytes = Vec::new();
     agent.get(url.as_str()).call().ok()?.into_reader().take(12*1024*1024).read_to_end(&mut bytes).ok()?;
-    let im = decode(&bytes,slot)?;
+    let im = decode(&bytes,slot,true)?;
     let _ = fs::write(file,bytes);
     Some(im)
 }
@@ -175,40 +194,56 @@ fn lookup(job: Job, send: impl Fn(EventArt)) {
     let Job { name, exe, sample, force, online } = job;
     let dir = directory(&name);
     let _ = fs::create_dir_all(&dir);
+    let record = dir.join("steam-id.txt");
+    let stored = fs::read_to_string(&record).ok().and_then(|s| s.parse::<u64>().ok());
+    let local = installed_id(&exe,&name).or(stored.filter(|n| *n != 0));
     let mut missing = [true;3];
     let mut custom = [false;3];
     let emit = |slot, image, source| send(EventArt::Image(key(&name),slot,image,source));
     for slot in [BANNER,COVER,ICON] {
-        if let Some(im) = read_image(&manual(&name,slot),slot) {
+        if let Some(im) = read_image(&manual(&name,slot),slot,false) {
             emit(slot,im,"Custom");
             custom[slot] = true;
         } else if slot == ICON {
-            let Some(im) = game_icon(&name,&exe) else { continue };
-            emit(slot,im,"Windows");
-        } else if let Some(im) = read_image(&dir.join(format!("steam-{slot}")),slot) {
+            if let Some(im) = game_icon(&name,&exe) {
+                emit(slot,im,"Windows");
+            } else if let Some(im) = local.and_then(|id| steam_cache(id,slot)) {
+                emit(slot,im,"Steam library");
+            } else { continue; }
+        } else if let Some(im) = read_image(&dir.join(format!("steam-{slot}")),slot,true) {
             emit(slot,im,"Steam");
+        } else if let Some(im) = local.and_then(|id| steam_cache(id,slot)) {
+            emit(slot,im,"Steam library");
         } else { continue; }
         missing[slot] = false;
     }
     if !online { return; }
-    if (missing[BANNER] || missing[COVER]) && key(&name) != "desktop" {
+    if missing[BANNER] && key(&name) != "desktop" {
         if let Some(im) = sample.and_then(|i| thumbnail(i).image) {
             // Keep a local fallback only in memory. Never upload capture data.
-            for slot in [BANNER,COVER] {
-                if missing[slot] { emit(slot,im.clone(),"Capture"); }
-            }
+            emit(BANNER,im,"Capture");
         }
     }
     if matches!(key(&name).as_str(),"desktop"|"fivem"|"unknown"|"display capture") { return; }
     let wants = |s: usize| missing[s] || (force && !custom[s]);
-    if !wants(BANNER) && !wants(COVER) { return; }
+    if !wants(BANNER) && !wants(COVER) && !missing[ICON] { return; }
+    // A completed search is remembered even for games with only partial art.
+    // Explicit artwork searches can always refresh it.
+    if !force && stored.is_some() { return; }
     let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(6)).build();
     let id = installed_id(&exe,&name).or_else(|| {
         let data = agent.get("https://store.steampowered.com/api/storesearch/")
             .query("term",&name).query("l","english").query("cc","US").call().ok()?.into_json().ok()?;
-        steam_id(&data,&name)
+        let found = steam_id(&data,&name);
+        if found.is_none() && data["items"].is_array() {
+            let _ = fs::write(&record,"0");
+        }
+        found
     });
     let Some(id) = id else { return };
+    if missing[ICON] {
+        if let Some(im) = steam_cache(id,ICON) { emit(ICON,im,"Steam library"); }
+    }
     let base = format!("https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}");
     for (slot,asset) in [(BANNER,"library_hero.jpg"),(COVER,"library_600x900.jpg")] {
         if !wants(slot) { continue; }
@@ -219,7 +254,7 @@ fn lookup(job: Job, send: impl Fn(EventArt)) {
         let file = dir.join(format!("steam-{slot}"));
         let mut image = [format!("{base}/{asset}"),format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/{asset}")]
             .iter().find_map(|u| fetch(&agent,u,slot,&file));
-        if image.is_none() && missing[slot] {
+        if slot == BANNER && image.is_none() && missing[BANNER] {
             // Newer Steam titles may have hashed asset paths.
             let details = agent.get("https://store.steampowered.com/api/appdetails")
                 .query("appids",&id.to_string()).call().ok().and_then(|r|r.into_json::<Value>().ok());
@@ -232,6 +267,7 @@ fn lookup(job: Job, send: impl Fn(EventArt)) {
         }
         if let Some(im) = image { emit(slot,im,"Steam"); }
     }
+    let _ = fs::write(&record,id.to_string());
 }
 
 #[derive(Default)]
@@ -246,6 +282,37 @@ struct Entry {
     sample_count: usize,
 }
 
+struct Details {
+    name: String,
+    rule: Option<usize>,
+    process: String,
+    display: String,
+}
+
+impl Details {
+    fn update(&self, custom: &mut String, remove: bool) -> Res<()> {
+        let Some(id) = self.rule else { return Ok(()) };
+        let mut rules: Vec<_> = custom.split([',',';','\n']).map(str::trim)
+            .filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        if id > rules.len() || (id == rules.len() && !self.name.is_empty()) {
+            return Err("Reopen this game to edit its updated settings.".into());
+        }
+        if remove {
+            if id < rules.len() { rules.remove(id); }
+        } else {
+            let process = self.process.trim();
+            let display = self.display.trim();
+            if [process,display].iter().any(|s| s.is_empty() || s.contains([',',';','=','\n','\r'])) {
+                return Err("Enter an executable and display name without commas, semicolons or equals signs.".into());
+            }
+            let rule = format!("{process}={display}");
+            if id < rules.len() { rules[id] = rule; } else { rules.push(rule); }
+        }
+        *custom = rules.join(",");
+        Ok(())
+    }
+}
+
 pub(super) struct Art {
     entries: HashMap<String,Entry>,
     detected: BTreeMap<String,(String,String)>,
@@ -254,12 +321,20 @@ pub(super) struct Art {
     picking: Option<Receiver<Res<Option<(String,usize,eg::ColorImage)>>>>,
     search: String,
     custom_tab: bool,
+    details: Option<Details>,
     message: String,
 }
 
 fn history() -> PathBuf { config_path().with_file_name("detected-games.json") }
 
 impl Art {
+    pub(super) fn apply_details(&self, custom: &mut String) -> Res<()> {
+        if let Some(details) = &self.details { details.update(custom,false)?; }
+        Ok(())
+    }
+    pub(super) fn close_details(&mut self) { self.details = None; }
+    pub(super) fn details_open(&self) -> bool { self.details.is_some() }
+
     pub(super) fn new(ctx: &eg::Context) -> Self {
         let (jobs,rx) = mpsc::channel::<Job>();
         let (tx,results) = mpsc::channel();
@@ -278,7 +353,7 @@ impl Art {
         Self {
             entries:HashMap::new(), jobs, results,
             detected:fs::read(history()).ok().and_then(|v| serde_json::from_slice(&v).ok()).unwrap_or_default(),
-            picking:None, search:String::new(), custom_tab:false, message:String::new(),
+            picking:None, search:String::new(), custom_tab:false, details:None, message:String::new(),
         }
     }
 
@@ -299,15 +374,30 @@ impl Art {
 
     fn preview(&self,name:&str,slot:usize) -> Option<(&eg::TextureHandle,&'static str)> {
         let images = &self.entries.get(&key(name))?.images;
-        if let Some((tex,label)) = &images[slot] { return Some((tex,*label)); }
-        for (other,label) in [(COVER,"From cover"),(BANNER,"From banner")] {
-            if let Some((tex,_)) = &images[other] { return Some((tex,label)); }
-        }
-        None
+        let (tex,label) = images[slot].as_ref()?;
+        Some((tex,*label))
     }
 
     pub(super) fn texture(&self,name:&str,slot:usize) -> Option<&eg::TextureHandle> {
         self.preview(name,slot).map(|v|v.0)
+    }
+
+    pub(super) fn hero(&self,ui:&eg::Ui,name:&str,area:eg::Rect,bg:Color) {
+        let rect = gallery::hero_rect(area);
+        let Some(tex) = self.texture(name,BANNER) else {
+            self.placeholder(ui,name,rect);
+            return;
+        };
+        paint(ui,tex,rect);
+        let mut fade = eg::Mesh::default();
+        let right = rect.left() + rect.width()*0.44;
+        fade.colored_vertex(rect.left_top(),bg);
+        fade.colored_vertex(eg::pos2(right,rect.top()),Color::TRANSPARENT);
+        fade.colored_vertex(eg::pos2(right,rect.bottom()),Color::TRANSPARENT);
+        fade.colored_vertex(rect.left_bottom(),bg);
+        fade.add_triangle(0,1,2);
+        fade.add_triangle(0,2,3);
+        ui.painter().add(eg::Shape::mesh(fade));
     }
 
     pub(super) fn placeholder(&self,ui:&eg::Ui,name:&str,rect:eg::Rect) {
@@ -362,7 +452,7 @@ impl Art {
     fn previews(&mut self,ui:&mut eg::Ui,name:&str) {
         let id = key(name);
         ui.horizontal_wrapped(|ui| {
-            for (s,size) in [(ICON,[64.0_f32,64.]),(COVER,[80.,120.]),(BANNER,[240.,90.])] {
+            for (s,size) in [(ICON,[64.0_f32,64.]),(COVER,[80.,120.]),(BANNER,[240.,240./gallery::HERO_RATIO])] {
                 ui.push_id((name,s),|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(size[0].max(98.0_f32));
@@ -435,62 +525,125 @@ impl App {
         let _ = self.art.jobs.send(Job {name:name.to_owned(),exe,sample,force,online});
     }
 
-    pub(super) fn games_settings(&mut self,ui:&mut eg::Ui) -> bool {
+    pub(super) fn games_settings(&mut self, ui: &mut eg::Ui) {
+        let rules: Vec<(String,String)> = self.draft.custom.split([',',';','\n'])
+            .map(str::trim).filter(|s| !s.is_empty()).map(|s| {
+                let (process,name) = s.split_once('=').unwrap_or((s,s));
+                (process.trim().into(), name.trim().into())
+            }).collect();
+        if let Some(mut details) = self.art.details.take() {
+            if ui.button("← Back to games").clicked() { return; }
+            let title: &str = if details.name.is_empty() { "Add custom game" } else { &details.name };
+            ui.heading(title);
+            if let Some(id) = details.rule {
+                ui.label("Executable");
+                ui.add(eg::TextEdit::singleline(&mut details.process).hint_text("process.exe"));
+                ui.label("Display name");
+                ui.add(eg::TextEdit::singleline(&mut details.display).hint_text("Game name"));
+                let mut edit = None;
+                ui.horizontal(|ui| {
+                    if ui.button("Done").clicked() { edit = Some(false); }
+                    if id < rules.len() && ui.button("Remove game").clicked() { edit = Some(true); }
+                });
+                if let Some(remove) = edit {
+                    match details.update(&mut self.draft.custom,remove) {
+                        Ok(()) => return,
+                        Err(message) => { ui.colored_label(Color::LIGHT_RED,message); }
+                    }
+                }
+                ui.small("Apply settings saves changes to game detection.");
+            }
+            if !details.name.is_empty() {
+                ui.separator();
+                let find = ui.button("Find artwork").clicked();
+                self.request_art(&details.name,find,true);
+                self.art.previews(ui,&details.name);
+                ui.small("Artwork saves immediately. Custom images are kept during searches.");
+                if !self.art.message.is_empty() { ui.label(&self.art.message); }
+            }
+            self.art.details = Some(details);
+            return;
+        }
+
         let mut games:BTreeMap<String,String> = self.art.detected.iter().map(|(k,v)|(k.clone(),v.0.clone())).collect();
         for item in &self.items { games.insert(key(&item.game),item.game.clone()); }
         if let Some(e) = self.engine.as_ref().filter(|e|e.running()) { games.insert(key(&e.name),e.name.clone()); }
-        let mut custom = BTreeMap::new();
-        for rule in self.draft.custom.split([',',';','\n']) {
-            let title = rule.split_once('=').map_or(rule,|v|v.1).trim();
-            if !title.is_empty() { custom.insert(key(title),title.to_owned()); }
-        }
+        let custom:BTreeMap<_,_> = rules.iter().map(|(_,name)|(key(name),name.clone())).collect();
         games.remove("");
         games.retain(|id,_|!custom.contains_key(id));
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.art.custom_tab,false,format!("Detected games ({})",games.len()));
-            ui.selectable_value(&mut self.art.custom_tab,true,format!("Custom games ({})",custom.len()));
+            ui.selectable_value(&mut self.art.custom_tab,true,format!("Custom games ({})",rules.len()));
             if button(ui,"Get all artwork",true) {
                 for name in games.values().chain(custom.values()) { self.request_art(name,true,true); }
                 self.art.message = format!("Requested artwork for {} games",games.len()+custom.len());
             }
         });
-        let pending:Vec<_> = games.iter().chain(custom.iter())
-            .filter(|(id,_)|self.art.entries.get(*id).is_some_and(|e|e.queued && !e.busy))
-            .map(|(_,name)|name.clone()).collect();
-        for name in pending { self.request_art(&name,true,true); }
+        for (id,name) in games.iter().chain(custom.iter()) {
+            if self.art.entries.get(id).is_some_and(|e|e.queued && !e.busy) {
+                self.request_art(name,true,true);
+            }
+        }
         let busy = self.art.entries.values().filter(|v|v.busy).count();
         if busy>0 { ui.label(format!("Loading artwork for {busy} games…")); }
         if !self.art.message.is_empty() { ui.label(&self.art.message); }
-        ui.small("Artwork saves immediately. Automatic searches keep your custom images.");
-        if self.art.custom_tab { return true; }
-        ui.add(eg::TextEdit::singleline(&mut self.art.search).hint_text("Search detected games"));
-        if games.is_empty() { ui.label("Launch a game or add a custom game to get started."); }
-        for (id,name) in games {
-            if id.contains(&key(&self.art.search)) { self.art_row(ui,&name,None); }
-        }
-        false
-    }
-
-    pub(super) fn art_row(&mut self,ui:&mut eg::Ui,name:&str,edit:Option<usize>) {
-        ui.push_id((name,edit),|ui| {
-            ui.separator();
-            let visible = ui.is_rect_visible(eg::Rect::from_min_size(ui.next_widget_position(),eg::vec2(ui.available_width(),330.)));
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(name);
-                if let Some(index) = edit {
-                    if ui.button("Edit").clicked() { self.game_edit = Some(index); }
-                }
-                if ui.button("Find artwork").clicked() { self.request_art(name,true,true); }
-            });
-            if visible { self.request_art(name,false,true); }
-            self.art.previews(ui,name);
+        ui.horizontal_wrapped(|ui| {
+            ui.add(eg::TextEdit::singleline(&mut self.art.search).hint_text("Search games"));
+            if self.art.custom_tab && ui.button("+ Add game").clicked() {
+                self.art.details = Some(Details {name:String::new(),rule:Some(rules.len()),process:String::new(),display:String::new()});
+            }
         });
+        let search = key(&self.art.search);
+        let mut shown = 0;
+        let mut row = |name:&str,rule:Option<usize>,process:&str| {
+            if !key(name).contains(&search) { return; }
+            shown += 1;
+            ui.push_id((name,rule),|ui| {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width()-110.).max(80.);
+                    let title = eg::Label::new(eg::RichText::new(name).strong()).truncate().sense(eg::Sense::click());
+                    let open = ui.add_sized([width,32.],title).on_hover_cursor(eg::CursorIcon::PointingHand).on_hover_text(name).clicked();
+                    if ui.button("Settings").clicked() || open {
+                        self.art.message.clear();
+                        self.art.details = Some(Details {
+                            name:name.to_owned(),rule,process:process.to_owned(),display:name.to_owned()
+                        });
+                    }
+                });
+            });
+        };
+        if self.art.custom_tab {
+            for (id,(process,name)) in rules.iter().enumerate() { row(name,Some(id),process); }
+        } else {
+            for name in games.values() { row(name,None,""); }
+        }
+        if shown == 0 { ui.label(if search.is_empty() { "No games yet." } else { "No matching games." }); }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn automatic_images_stay_in_their_slot() {
+        for (w,h,expected) in [(3840,1240,BANNER),(460,215,BANNER),(1920,1080,BANNER),
+                               (600,900,COVER),(300,450,COVER),(32,32,ICON),(256,256,ICON)] {
+            for slot in [ICON,COVER,BANNER] {
+                assert_eq!(matches_slot(slot,w,h), slot == expected);
+            }
+        }
+    }
+
+    #[test]
+    fn old_cached_headers_cannot_become_covers() {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(460,215).write_to(&mut bytes,image::ImageFormat::Png).unwrap();
+        assert!(decode(bytes.get_ref(),COVER,true).is_none());
+        assert!(decode(bytes.get_ref(),ICON,true).is_none());
+        assert!(decode(bytes.get_ref(),COVER,false).is_some());
+    }
+
     #[test]
     fn avoid_unrelated_titles() {
         let results = json!({"items":[{"name":"Five Mysterious Murders","id":1},{"name":"Desktop Explorer","id":2},{"name":"ROB RUN™","id":3}]});

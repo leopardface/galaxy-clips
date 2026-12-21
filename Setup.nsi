@@ -1,7 +1,7 @@
 Unicode True
 !include "FileFunc.nsh"
 RequestExecutionLevel user
-Name "Galaxy Clips Rust 3"
+Name "Galaxy Clips 2.0 Beta"
 OutFile "GalaxyClips-Rust-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\GalaxyClips-Rust"
 Icon "Assets\galaxy.ico"
@@ -27,7 +27,7 @@ Section
  CreateShortCut "$DESKTOP\Galaxy Clips Rust.lnk" "$OUTDIR\GalaxyClipsRust.exe" "" "$INSTDIR\Assets\galaxy.ico"
  CreateShortCut "$SMPROGRAMS\Galaxy Clips Rust.lnk" "$OUTDIR\GalaxyClipsRust.exe" "" "$INSTDIR\Assets\galaxy.ico"
  WriteUninstaller "$INSTDIR\Uninstall.exe"
- WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GalaxyClipsRust" "DisplayName" "Galaxy Clips Rust 3"
+ WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GalaxyClipsRust" "DisplayName" "Galaxy Clips 2.0 Beta"
  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GalaxyClipsRust" "UninstallString" '"$INSTDIR\Uninstall.exe"'
  Delete "$INSTDIR\GalaxyClipsRust.exe"
  Delete "$INSTDIR\setup-error.txt"

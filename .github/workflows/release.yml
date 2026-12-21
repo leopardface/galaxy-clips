@@ -30,6 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $sequence = [long]$env:GITHUB_RUN_NUMBER + 2
+          "GALAXY_BUILD=$sequence" >> $env:GITHUB_ENV
           "GALAXY_VERSION=3.0.0-beta.$sequence" >> $env:GITHUB_ENV
           if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - name: Build Windows x64 setup
@@ -43,7 +44,7 @@ jobs:
           $tag = "v$env:GALAXY_VERSION"
           $asset = "GalaxyClips-Rust-Setup.exe"
           $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
-          gh release create $tag $asset --repo $env:GALAXY_REPO --target $env:GITHUB_SHA --generate-notes --prerelease --title "Galaxy Clips $tag"
+          gh release create $tag $asset --repo $env:GALAXY_REPO --target $env:GITHUB_SHA --generate-notes --prerelease --title "Galaxy Clips 2.0 Beta (Build $env:GALAXY_BUILD)"
           if ($LASTEXITCODE) { throw 'Release publication failed' }
           $digest = gh api "repos/$env:GALAXY_REPO/releases/tags/$tag" --jq '.assets[] | select(.name=="GalaxyClips-Rust-Setup.exe") | .digest'
           if ($digest -ne "sha256:$hash") { throw 'Published installer checksum did not match' }

@@ -371,3 +371,23 @@ pub fn startup(enabled: bool) -> Res<()> {
         Err("Windows could not change startup preferences".into())
     }
 }
+
+// Keep native caption controls, resizing and Snap Layouts. Older versions of
+// Windows ignore unsupported DWM attributes and retain the system caption.
+pub fn theme_caption(title: &str, background: [u8;4], text: [u8;4], dark: bool) -> bool {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(hwnd: HWND, attribute: u32, value: *const u32, size: u32) -> i32;
+    }
+    let rgb = |[r,g,b,_]: [u8;4]| u32::from_le_bytes([r,g,b,0]);
+    unsafe {
+        let hwnd = FindWindowW(std::ptr::null(), wide(title).as_ptr());
+        if hwnd.is_null() || GetWindowThreadProcessId(hwnd, std::ptr::null_mut()) != GetCurrentThreadId() {
+            return false;
+        }
+        for (attribute, value) in [(20, u32::from(dark)), (35, rgb(background)), (36, rgb(text))] {
+            let _ = DwmSetWindowAttribute(hwnd, attribute, &value, 4);
+        }
+    }
+    true
+}

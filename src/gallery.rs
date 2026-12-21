@@ -42,9 +42,29 @@ pub fn preview(ui: &mut Ui) -> (eg::Rect, eg::Response) {
     let w = ui.available_width();
     ui.allocate_exact_size(eg::vec2(w, w * 9. / 16.), eg::Sense::click())
 }
-pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<Action> {
+// Steam library hero, 3840 by 1240. Limit the height on ultrawide monitors.
+pub const HERO_RATIO: f32 = 96.0 / 31.0;
+
+pub fn hero_rect(area: eg::Rect) -> eg::Rect {
+    let width = (area.width() * 0.62).min(area.height() * HERO_RATIO);
+    let height = width / HERO_RATIO;
+    eg::Rect::from_center_size(
+        eg::pos2(area.right() - width * 0.5, area.center().y),
+        eg::vec2(width,height),
+    )
+}
+
+pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>) -> Option<Action> {
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 50.), eg::Sense::hover());
+    if let Some(tex) = banner {
+        let strip = bar.expand2(eg::vec2(6., 4.));
+        let ratio = (strip.width()/strip.height()) / (tex.size()[0] as f32/tex.size()[1] as f32);
+        let uv = eg::Rect::from_center_size(eg::pos2(0.5,0.5), eg::vec2(ratio.min(1.),(1./ratio).min(1.)));
+        eg::Image::new(tex).uv(uv).corner_radius(8).paint_at(ui, strip);
+        let base = ui.visuals().window_fill;
+        ui.painter().rect_filled(strip,8,Color32::from_rgba_unmultiplied(base.r(),base.g(),base.b(),155));
+    }
     let actions = if photo { 88. } else { 135. };
     let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
     let name = ui
@@ -52,7 +72,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
         .on_hover_cursor(eg::CursorIcon::PointingHand)
         .on_hover_text(game);
     let ink = if name.hovered() {
-        Color32::from_rgb(255, 103, 125)
+        ui.visuals().selection.bg_fill
     } else {
         ui.visuals().text_color()
     };
@@ -69,7 +89,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
         eg::Align2::LEFT_BOTTOM,
         timestamp,
         eg::FontId::proportional(12.),
-        ui.visuals().weak_text_color(),
+        if banner.is_some() { ui.visuals().text_color() } else { ui.visuals().weak_text_color() },
     );
     if name.clicked() {
         action = Some(Action::Filter)
@@ -104,9 +124,9 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
             let share = eg::Button::new(
                 RichText::new("Share")
                     .size(13.)
-                    .color(Color32::from_rgb(255, 139, 157)),
+                    .color(Color32::WHITE),
             )
-            .fill(Color32::from_rgb(58, 28, 38))
+            .fill(ui.visuals().selection.bg_fill)
             .corner_radius(8);
             if ui.add_sized([52., 28.], share).clicked() {
                 action = Some(Action::Share)
@@ -118,7 +138,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
                         eg::Button::new(
                             RichText::new("Edit")
                                 .size(13.)
-                                .color(Color32::from_gray(220)),
+                                .color(ui.visuals().text_color()),
                         )
                         .frame(false),
                     )
@@ -135,6 +155,15 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool) -> Option<A
 mod tests {
     use super::*;
     #[test]
+    fn hero_keeps_steam_aspect_ratio() {
+        for w in [650., 1280., 1920., 3440.] {
+            let area = eg::Rect::from_min_size(eg::pos2(20.,20.),eg::vec2(w,160.));
+            let hero = hero_rect(area);
+            assert!((hero.width()/hero.height() - 3840.0/1240.0).abs() < 0.001);
+            assert!(area.expand(0.1).contains_rect(hero));
+        }
+    }
+    #[test]
     fn cards_fit_viewport_and_controls_stay_below_video() {
         for (screen, scale) in [
             (980., 1.),
@@ -148,6 +177,7 @@ mod tests {
         ] {
             let ctx = eg::Context::default();
             ctx.set_pixels_per_point(scale);
+            let banner = ctx.load_texture("test-hero", eg::ColorImage::from_rgba_unmultiplied([96,31],&[255;96*31*4]), Default::default());
             for (count, photo) in [(7, false), (35, true)] {
                 let mut cards = vec![];
                 let mut limit = 0.;
@@ -170,7 +200,7 @@ mod tests {
                                 let (rect, _) = preview(ui);
                                 let below = ui.next_widget_position().y;
                                 let game = "A deliberately long game title for the highlight library that cannot fit";
-                                footer(ui, game, "22 Dec 2026 01:42", photo);
+                                footer(ui, game, "22 Dec 2026 01:42\n2139.22 MB", photo, Some(&banner));
                                 cards.push((rect, below, ui.min_rect()));
                             });
                         });

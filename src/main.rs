@@ -49,6 +49,16 @@ fn config_path() -> PathBuf {
         .join("GalaxyClips")
         .join("rust-v3.json")
 }
+impl Config {
+    // These are the values consumed by Engine::new and Engine::start.
+    fn capture_changed(&self, next: &Self) -> bool {
+        self.root != next.root || self.display != next.display || self.audio != next.audio
+            || self.cursor != next.cursor || self.seconds != next.seconds || self.fps != next.fps
+            || self.canvas != next.canvas || self.size != next.size || self.encoder != next.encoder
+            || self.bitrate != next.bitrate || self.recording_format != next.recording_format
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -256,6 +266,23 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn capture_changes_are_independent_of_live_preferences() {
+        let active = Config::default();
+        let mut draft = active.clone();
+        draft.theme = 2;
+        draft.shortcuts[0] = [117, 0];
+        draft.notifications = false;
+        draft.show_game_artwork = false;
+        assert!(!active.capture_changed(&draft));
+        draft.seconds += 30;
+        assert!(active.capture_changed(&draft));
+        draft.seconds = active.seconds;
+        assert!(!active.capture_changed(&draft));
+        draft.root.push("New location");
+        assert!(active.capture_changed(&draft));
+    }
+
     #[test]
     fn recognition() {
         assert_eq!(
