@@ -9,7 +9,7 @@ pub struct Destination {
     encrypted_url: String,
     pub discord_user_id: String,
 }
-fn crypt(mut data: Vec<u8>, encrypt: bool) -> Res<Vec<u8>> {
+pub(crate) fn crypt(mut data: Vec<u8>, encrypt: bool) -> Res<Vec<u8>> {
     let blob = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_mut_ptr(),
@@ -22,7 +22,7 @@ fn crypt(mut data: Vec<u8>, encrypt: bool) -> Res<Vec<u8>> {
             CryptUnprotectData(&blob, nil(), nil(), nil(), nil(), 1, &mut output)
         };
         if ok == 0 {
-            return Err("Windows couldn't access this webhook".into());
+            return Err("Windows could not access saved credentials".into());
         }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         LocalFree(output.pbData.cast());

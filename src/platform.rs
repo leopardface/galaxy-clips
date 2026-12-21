@@ -95,7 +95,41 @@ pub enum Event {
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
 }
-pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context) {
+pub fn key_name(k: u32) -> String {
+    match k {
+        112..=135 => format!("F{}", k - 111),
+        96..=105 => format!("Num {}", k - 96),
+        48..=57 | 65..=90 => (k as u8 as char).to_string(),
+        _ => format!("VK {k}"),
+    }
+}
+pub fn shortcut([k, m]: [u32; 2]) -> String {
+    let mut parts = vec![];
+    for (flag, title) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
+        if m & flag != 0 {
+            parts.push(title.to_string())
+        }
+    }
+    parts.push(key_name(k));
+    parts.join("+")
+}
+pub fn rebind(tid: u32, keys: [[u32; 2]; 2]) -> Res<()> {
+    let pack = |[k, m]: [u32; 2]| (m << 16) | k;
+    if unsafe {
+        PostThreadMessageW(
+            tid,
+            WM_APP + 55,
+            pack(keys[0]) as usize,
+            pack(keys[1]) as isize,
+        )
+    } == 0
+    {
+        return Err("Could not update shortcuts. Restart Galaxy Clips.".into());
+    }
+    Ok(())
+}
+pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2]) -> u32 {
+    let (ready, thread_id) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
         let send = |e| {
             let _ = tx.send(e);
@@ -146,13 +180,50 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context) {
         if h.is_null() || Shell_NotifyIconW(NIM_ADD, &icon) == 0 {
             send(Event::Warning("Tray unavailable".into()))
         }
-        for (id, key) in [(11, VK_F11), (12, VK_F12)] {
-            if RegisterHotKey(nil(), id, MOD_NOREPEAT, key as u32) == 0 {
-                send(Event::Warning(format!("F{id} is in use by another app")))
+        let register = |keys: [[u32; 2]; 2]| {
+            let mut failures = vec![];
+            for (idx, [key, mods]) in keys.into_iter().enumerate() {
+                if RegisterHotKey(nil(), 11 + idx as i32, MOD_NOREPEAT | mods, key) == 0 {
+                    failures.push(shortcut([key, mods]))
+                }
             }
-        }
+            send(Event::Warning(if failures.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Shortcut unavailable: {}. Choose another in Settings.",
+                    failures.join(", ")
+                )
+            }));
+        };
+        register(initial);
+        let _ = ready.send(GetCurrentThreadId());
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
+            if msg.message == WM_APP + 56 {
+                let mut n = icon;
+                n.uFlags = NIF_INFO;
+                n.dwInfoFlags = NIIF_INFO | NIIF_NOSOUND;
+                for (dst, src) in n.szInfoTitle.iter_mut().zip(wide("Galaxy Clips")) {
+                    *dst = src
+                }
+                for (dst, src) in n.szInfo.iter_mut().zip(wide(if msg.wParam == 1 {
+                    "Screenshot saved"
+                } else {
+                    "Replay saved"
+                })) {
+                    *dst = src
+                }
+                Shell_NotifyIconW(NIM_MODIFY, &n);
+                continue;
+            }
+            if msg.message == WM_APP + 55 {
+                UnregisterHotKey(nil(), 11);
+                UnregisterHotKey(nil(), 12);
+                let unpack = |value: u32| [value & 65535, value >> 16];
+                register([unpack(msg.wParam as u32), unpack(msg.lParam as u32)]);
+                continue;
+            }
             if msg.message == WM_HOTKEY {
                 send(if msg.wParam == 11 {
                     Event::Save
@@ -198,4 +269,37 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context) {
             DispatchMessageW(&msg);
         }
     });
+    thread_id.recv().unwrap_or(0)
+}
+
+pub fn notify(thread: u32, screenshot: bool) {
+    unsafe {
+        PostThreadMessageW(thread, WM_APP + 56, screenshot as usize, 0);
+    }
+}
+pub fn startup(enabled: bool) -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    let reg = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Missing Windows path")?)
+        .join("System32/reg.exe");
+    let mut c = Command::new(reg);
+    c.creation_flags(0x08000000).args([
+        if enabled { "add" } else { "delete" },
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        "GalaxyClipsRust",
+        "/f",
+    ]);
+    if enabled {
+        c.args([
+            "/t",
+            "REG_SZ",
+            "/d",
+            &format!("\"{}\"", std::env::current_exe().map_err(err)?.display()),
+        ]);
+    }
+    if c.output().map_err(err)?.status.success() {
+        Ok(())
+    } else {
+        Err("Windows could not change startup preferences".into())
+    }
 }

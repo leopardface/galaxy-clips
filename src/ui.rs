@@ -60,6 +60,11 @@ fn thumbnail(i: Item) -> Thumb {
     }
 }
 struct App {
+    yt: youtube::Login,
+    yt_title: String,
+    privacy: String,
+    connecting: bool,
+    key_thread: u32,
     updater: updates_ui::Updater,
     sharing: Option<Item>,
     destinations: Vec<share::Destination>,
@@ -85,11 +90,12 @@ struct App {
     jobs: Sender<Item>,
     thumbs: Receiver<Thumb>,
     cache: HashMap<PathBuf, (f64, Option<eg::TextureHandle>)>,
-    editing: Option<Item>,
-    range: [f64; 2],
+    player: player::Player,
+    marked: Vec<Item>,
+    batch: Vec<Item>,
     export: Option<Receiver<Res<String>>>,
     remove: Option<Item>,
-    played: Option<std::process::Child>,
+
     tray: bool,
     quit: bool,
 }
@@ -110,7 +116,13 @@ impl App {
                 .insert(eg::TextStyle::Body, eg::FontId::proportional(15.));
         });
         let (tx, keys) = mpsc::channel();
-        platform::keys(tx, ctx.clone());
+        let cfg = config();
+        let (tab, sort) = fs::read(config_path().with_file_name("rust-view.json"))
+            .ok()
+            .and_then(|v| serde_json::from_slice::<(usize, usize)>(&v).ok())
+            .filter(|(t, s)| *t < 4 && *s < 3)
+            .unwrap_or_default();
+        let key_thread = platform::keys(tx, ctx.clone(), cfg.shortcuts);
         let (jobs, work) = mpsc::channel();
         let (results, thumbs) = mpsc::channel();
         let wake = ctx.clone();
@@ -122,8 +134,13 @@ impl App {
                 wake.request_repaint()
             }
         });
-        let cfg = config();
+
         let mut s = Self {
+            yt: youtube::load(),
+            yt_title: String::new(),
+            privacy: "private".into(),
+            connecting: false,
+            key_thread,
             draft: cfg.clone(),
             cfg,
             engine: None,
@@ -138,18 +155,19 @@ impl App {
             status: "Ready".into(),
             warning: String::new(),
             items: vec![],
-            tab: 0,
+            tab,
             filter: String::new(),
-            sort: 0,
+            sort,
             settings: false,
             jobs,
             thumbs,
             cache: HashMap::new(),
-            editing: None,
-            range: [0., 0.],
+            player: Default::default(),
+            marked: vec![],
+            batch: vec![],
             export: None,
             remove: None,
-            played: None,
+
             tray: true,
             quit: false,
             updater: Default::default(),
@@ -157,6 +175,9 @@ impl App {
             destinations: share::load(),
             hook: Default::default(),
         };
+        if s.cfg.minimized {
+            ctx.send_viewport_cmd(View::Minimized(true));
+        }
         s.refresh();
         s
     }
@@ -234,7 +255,10 @@ impl App {
         if self.engine.as_ref().is_some_and(Engine::saved) {
             self.pending = None;
             self.status = "Replay saved".into();
-            platform::chime(false);
+            if self.cfg.notifications {
+                platform::notify(self.key_thread, false);
+                platform::chime(false);
+            }
             self.refresh()
         }
         if self.pending.is_some_and(|t| t.elapsed().as_secs() > 25) {
@@ -249,6 +273,10 @@ impl App {
             self.cache.insert(t.path, (t.seconds, tex));
         }
         if let Some(Ok(r)) = self.export.as_ref().map(|rx| rx.try_recv()) {
+            if self.connecting {
+                self.connecting = false;
+                self.yt = youtube::load()
+            }
             self.export = None;
             self.status = r.unwrap_or_else(|e| e);
             self.refresh()
@@ -313,7 +341,10 @@ impl App {
             Event::Shot => {
                 let r = e.shot();
                 if r.is_ok() {
-                    platform::chime(true);
+                    if self.cfg.notifications {
+                        platform::notify(self.key_thread, true);
+                        platform::chime(true);
+                    }
                     self.refresh()
                 }
                 r
@@ -342,10 +373,19 @@ impl App {
                 return Err("Choose a library outside the application folder".into());
             }
         }
+        if self.draft.shortcuts[0] == self.draft.shortcuts[1] {
+            return Err("Pick different shortcuts for clips and screenshots".into());
+        }
+        if self.cfg.startup != self.draft.startup {
+            platform::startup(self.draft.startup)?
+        }
         let p = config_path();
         fs::create_dir_all(p.parent().unwrap()).map_err(err)?;
         fs::write(p, serde_json::to_vec_pretty(&self.draft).map_err(err)?).map_err(err)?;
         self.engine = None;
+        if self.cfg.shortcuts != self.draft.shortcuts {
+            platform::rebind(self.key_thread, self.draft.shortcuts)?
+        }
         self.cfg = self.draft.clone();
         self.selected = 0;
         self.paused = false;
@@ -356,6 +396,85 @@ impl App {
     fn preferences(&mut self, ui: &mut eg::Ui) {
         if button(ui, "GitHub updates", false) {
             self.updater.start()
+        }
+        if button(ui, "Import v2.13 settings", false) {
+            if let Some(old) = legacy_config() {
+                let startup = self.draft.startup;
+                self.draft = old;
+                self.draft.startup = startup;
+                self.status = "Previous settings loaded. Review and apply to save.".into()
+            } else {
+                self.status = "Could not read GalaxyClips/settings.json".into()
+            }
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut self.draft.startup, "Start with Windows");
+            ui.checkbox(&mut self.draft.minimized, "Start minimized");
+            ui.checkbox(
+                &mut self.draft.notifications,
+                "Save notifications and sounds",
+            );
+        });
+        ui.collapsing("YouTube account", |ui| {
+            if self.yt.refresh_token.is_empty() {
+                ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
+                ui.add(
+                    eg::TextEdit::singleline(&mut self.yt.client_id)
+                        .desired_width(510.)
+                        .hint_text("Desktop client ID"),
+                );
+                ui.add(
+                    eg::TextEdit::singleline(&mut self.yt.client_secret)
+                        .desired_width(510.)
+                        .password(true)
+                        .hint_text("Desktop client secret"),
+                );
+                if ui
+                    .add_enabled(
+                        self.export.is_none(),
+                        eg::Button::new("Sign in with Google"),
+                    )
+                    .clicked()
+                {
+                    self.connecting = true;
+                    let (tx, rx) = mpsc::channel();
+                    self.export = Some(rx);
+                    let login = self.yt.clone();
+                    thread::spawn(move || {
+                        let _ = tx.send(login.connect());
+                    });
+                    self.status = "Complete sign-in in your browser".into();
+                }
+            } else {
+                ui.label("Signed in for YouTube uploads");
+                if ui
+                    .add_enabled(self.export.is_none(), eg::Button::new("Disconnect"))
+                    .clicked()
+                {
+                    self.status = youtube::Login::forget().unwrap_or_else(|e| e);
+                    self.yt = youtube::load()
+                }
+            }
+        });
+        ui.heading("Shortcuts");
+        for (id, [k, m]) in self.draft.shortcuts.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(if id == 0 { "Save replay" } else { "Screenshot" });
+                eg::ComboBox::from_id_salt(("key", id))
+                    .selected_text(platform::key_name(*k))
+                    .width(78.)
+                    .show_ui(ui, |ui| {
+                        for v in (112..=135).chain(65..=90).chain(48..=57).chain(96..=105) {
+                            ui.selectable_value(k, v, platform::key_name(v));
+                        }
+                    });
+                for (flag, name) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
+                    let mut on = *m & flag != 0;
+                    if ui.checkbox(&mut on, name).changed() {
+                        *m ^= flag;
+                    }
+                }
+            });
         }
         ui.heading("Capture settings");
         let d = &mut self.draft;
@@ -394,6 +513,8 @@ impl App {
             for (id, title) in [
                 ("obs_x264", "CPU • x264"),
                 ("obs_nvenc_h264_tex", "NVIDIA • H.264"),
+                ("obs_nvenc_hevc_tex", "NVENC HEVC"),
+                ("obs_nvenc_av1_tex", "NVENC AV1"),
             ] {
                 ui.selectable_value(&mut d.encoder, id.into(), title);
             }
@@ -491,10 +612,18 @@ impl App {
                     self.status = self.start(t).unwrap_or_else(|e| e)
                 }
             }
-            if button(ui, "F11   Save clip", live) {
+            if button(
+                ui,
+                &format!("{}   Save clip", platform::shortcut(self.cfg.shortcuts[0])),
+                live,
+            ) {
                 self.action(Event::Save)
             }
-            if button(ui, "F12   Screenshot", false) {
+            if button(
+                ui,
+                &format!("{}   Screenshot", platform::shortcut(self.cfg.shortcuts[1])),
+                false,
+            ) {
                 self.action(Event::Shot)
             }
             if button(
@@ -518,37 +647,38 @@ impl App {
             }
         });
     }
-    fn play(&mut self, i: &Item, start: f64, end: f64) {
-        self.close_player();
-        let mut c = command("ffplay");
-        c.args(["-autoexit", "-window_title", "Galaxy Clips", "-x", "960"]);
-        if i.tab == 3 {
-            c.args(["-loop", "1"]);
-        } else if end > start {
-            c.args(["-ss", &start.to_string(), "-t", &(end - start).to_string()]);
-        }
-        match c.arg(&i.path).spawn() {
-            Ok(p) => self.played = Some(p),
-            Err(e) => self.status = err(e),
-        }
-    }
     fn close_player(&mut self) {
-        if let Some(mut p) = self.played.take() {
-            let _ = p.kill();
-            let _ = p.wait();
+        self.player = Default::default()
+    }
+    fn view_media(&mut self, ui: &mut eg::Ui) {
+        let choice = self.player.show(ui, self.export.is_some());
+        if matches!(choice, player::Action::None) {
+            return;
+        }
+        if self.player.fullscreen {
+            ui.ctx().send_viewport_cmd(View::Fullscreen(false))
+        }
+        if let player::Action::Save(replace) = choice {
+            let file = self.player.item.clone().unwrap();
+            let [a, b] = self.player.range;
+            let edit = self.player.edit.clone();
+            self.close_player();
+            let (tx, rx) = mpsc::channel();
+            self.export = Some(rx);
+            let root = self.cfg.root.clone();
+            thread::spawn(move || {
+                let _ = tx.send(editor::export(&root, &file, a, b, replace, &edit));
+            });
+            self.status = "Exporting…".into();
+            self.tab = 1;
+        } else {
+            self.close_player()
         }
     }
     fn gallery(&mut self, ui: &mut eg::Ui) {
         ui.horizontal_wrapped(|ui| {
-            for (id, tab) in TABS.iter().enumerate() {
-                if button(ui, tab, id == self.tab) {
-                    self.tab = id
-                }
-            }
-            if button(ui, "Refresh", false) {
-                self.refresh()
-            }
-            if button(ui, "Open folder", false) {
+            ui.heading(TABS[self.tab]);
+            if ui.button("Open folder").clicked() {
                 let _ = Command::new("explorer.exe").arg(&self.cfg.root).spawn();
             }
         });
@@ -586,11 +716,36 @@ impl App {
                 std::cmp::Reverse(self.cache.get(&i.path).map(|v| (v.0 * 1000.) as u64))
             })
         }
+        self.marked
+            .retain(|m| list.iter().any(|x| m.path == x.path && m.date == x.date));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Select all").clicked() {
+                self.marked = list.clone()
+            }
+            if !self.marked.is_empty() {
+                ui.label(format!("{} selected", self.marked.len()));
+                if ui.button("Clear").clicked() {
+                    self.marked.clear()
+                } else if ui.button("Remove selected").clicked() {
+                    self.batch = self.marked.clone();
+                    self.remove = self.batch.first().cloned()
+                } else if ui.button("Share selected").clicked() {
+                    self.batch = self.marked.clone();
+                    self.sharing = self.batch.first().cloned()
+                }
+            } else {
+                ui.weak("Ctrl-click or hold to select multiple clips");
+            }
+        });
         if list.is_empty() {
             ui.add_space(50.);
             ui.vertical_centered(|ui| {
                 ui.heading("No matching files");
-                ui.weak("Start replay and press F11 to keep a moment. F12 saves a screenshot.");
+                ui.weak(format!(
+                    "Start replay and press {} for clips or {} for screenshots.",
+                    platform::shortcut(self.cfg.shortcuts[0]),
+                    platform::shortcut(self.cfg.shortcuts[1])
+                ));
             });
             return;
         }
@@ -640,8 +795,35 @@ impl App {
                                     eg::FontId::proportional(14.),
                                     Color::WHITE,
                                 );
+                                let marked = self.marked.iter().position(|x| x.path == i.path);
+                                if marked.is_some() {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        8,
+                                        eg::Stroke::new(3., RED),
+                                        eg::StrokeKind::Inside,
+                                    );
+                                }
+                                let held = click.is_pointer_button_down_on()
+                                    && ui.input(|s| {
+                                        s.pointer.button_down(eg::PointerButton::Primary)
+                                            && s.pointer
+                                                .press_start_time()
+                                                .is_some_and(|t| s.time - t > 0.45)
+                                    });
+                                if held && marked.is_none() {
+                                    self.marked.push(i.clone())
+                                }
                                 if click.on_hover_text(i.path.to_string_lossy()).clicked() {
-                                    self.play(i, 0., 0.)
+                                    if !self.marked.is_empty() || ui.input(|s| s.modifiers.ctrl) {
+                                        if let Some(pos) = marked {
+                                            self.marked.remove(pos);
+                                        } else {
+                                            self.marked.push(i.clone())
+                                        }
+                                    } else {
+                                        self.player.open(ui.ctx(), i.clone(), sec, true)
+                                    }
                                 }
                                 ui.horizontal(|ui| {
                                     if ui.link(&i.game).clicked() {
@@ -651,8 +833,7 @@ impl App {
                                 });
                                 ui.horizontal_wrapped(|ui| {
                                     if i.tab != 3 && ui.small_button("Trim").clicked() {
-                                        self.range = [0., sec];
-                                        self.editing = Some(i.clone())
+                                        self.player.open(ui.ctx(), i.clone(), sec, false)
                                     }
                                     if ui.small_button("Locate").clicked() {
                                         let _ = Command::new("explorer.exe")
@@ -661,9 +842,11 @@ impl App {
                                             .spawn();
                                     }
                                     if ui.small_button("Share").clicked() {
+                                        self.batch = vec![i.clone()];
                                         self.sharing = Some(i.clone())
                                     }
                                     if ui.small_button("Remove").clicked() {
+                                        self.batch = vec![i.clone()];
                                         self.remove = Some(i.clone())
                                     }
                                 });
@@ -676,9 +859,13 @@ impl App {
     fn dialogs(&mut self, ctx: &eg::Context) {
         if let Some(i) = self.sharing.clone() {
             eg::Window::new("Share").collapsible(false).show(ctx, |ui| {
-                ui.label(i.path.file_name().unwrap().to_string_lossy());
+                if self.batch.len() > 1 {
+                    ui.label(format!("{} selected files", self.batch.len()));
+                } else {
+                    ui.label(i.path.file_name().unwrap().to_string_lossy());
+                }
                 ui.strong("Discord");
-                if i.bytes > 20 * 1024 * 1024 {
+                if self.batch.iter().any(|x| x.bytes > 20 * 1024 * 1024) {
                     ui.label("Trim to 20 MB or less for Discord.");
                 }
                 let mut forget = None;
@@ -686,7 +873,8 @@ impl App {
                     ui.horizontal(|ui| {
                         if ui
                             .add_enabled(
-                                i.bytes <= 20 * 1024 * 1024 && self.export.is_none(),
+                                self.batch.iter().all(|x| x.bytes <= 20 * 1024 * 1024)
+                                    && self.export.is_none(),
                                 eg::Button::new(format!("Send to {}", dest.name)),
                             )
                             .clicked()
@@ -694,9 +882,19 @@ impl App {
                             let (tx, rx) = mpsc::channel();
                             self.export = Some(rx);
                             let d = dest.clone();
-                            let file = i.clone();
+                            let files = self.batch.clone();
                             thread::spawn(move || {
-                                let _ = tx.send(share::send(d, file));
+                                let n = files.len();
+                                for (index, file) in files.into_iter().enumerate() {
+                                    if let Err(e) = share::send(d.clone(), file) {
+                                        let _ = tx.send(Err(format!("Sent {index}/{n}. {e}")));
+                                        return;
+                                    }
+                                    if index + 1 < n {
+                                        thread::sleep(Duration::from_millis(1500));
+                                    }
+                                }
+                                let _ = tx.send(Ok(format!("Sent {n} files to {}", d.name)));
                             });
                             self.sharing = None;
                             self.status = "Uploading to Discord…".into()
@@ -742,6 +940,46 @@ impl App {
                     }
                 });
                 ui.separator();
+                ui.strong("YouTube");
+                if self.yt.refresh_token.is_empty() {
+                    ui.weak("Connect in Settings → YouTube account");
+                } else if self.batch.iter().all(|i| i.tab != 3) {
+                    ui.add(
+                        eg::TextEdit::singleline(&mut self.yt_title)
+                            .hint_text("Video title")
+                            .char_limit(88),
+                    );
+                    ui.horizontal(|ui| {
+                        for p in ["private", "unlisted", "public"] {
+                            ui.selectable_value(&mut self.privacy, p.into(), p);
+                        }
+                    });
+                    if ui
+                        .add_enabled(
+                            self.export.is_none(),
+                            eg::Button::new(format!(
+                                "Upload {} • {}",
+                                self.batch.len(),
+                                self.privacy
+                            )),
+                        )
+                        .clicked()
+                    {
+                        let (tx, rx) = mpsc::channel();
+                        self.export = Some(rx);
+                        let login = self.yt.clone();
+                        let files = self.batch.clone();
+                        let visibility = self.privacy.clone();
+                        let title = self.yt_title.clone();
+                        thread::spawn(move || {
+                            let _ = tx.send(login.send(files, &visibility, &title));
+                        });
+                        self.sharing = None;
+                        self.status = "Uploading to YouTube…".into();
+                        self.privacy = "private".into();
+                        self.yt_title.clear()
+                    }
+                }
                 ui.hyperlink_to(
                     "Open YouTube Studio for manual upload",
                     "https://studio.youtube.com/",
@@ -756,12 +994,28 @@ impl App {
             eg::Window::new("Move to recovery?")
                 .collapsible(false)
                 .show(ctx, |ui| {
-                    ui.label(i.path.to_string_lossy());
+                    if self.batch.len() > 1 {
+                        ui.label(format!(
+                            "Move all {} selected files to .Recovery?",
+                            self.batch.len()
+                        ));
+                    } else {
+                        ui.label(i.path.to_string_lossy());
+                    }
                     if button(ui, "Move to recovery", true) {
                         self.close_player();
-                        self.status = archive(&self.cfg.root, &i)
-                            .map(|_| "Moved to .Recovery".into())
-                            .unwrap_or_else(|e| e);
+                        let n = self.batch.len();
+                        let count = self
+                            .batch
+                            .iter()
+                            .filter(|x| {
+                                fs::metadata(&x.path).is_ok_and(|m| {
+                                    m.len() == x.bytes && m.modified().ok() == Some(x.date)
+                                }) && archive(&self.cfg.root, x).is_ok()
+                            })
+                            .count();
+                        self.status = format!("Moved {count}/{n} files to .Recovery");
+                        self.marked.clear();
                         self.remove = None;
                         self.refresh()
                     }
@@ -770,27 +1024,13 @@ impl App {
                     }
                 });
         }
-        if let Some(i) = self.editing.clone() {
-            eg::Window::new("Trim clip").collapsible(false).show(ctx,|ui|{
-ui.label(i.path.file_name().unwrap().to_string_lossy());
-let length=self.cache.get(&i.path).map(|x|x.0).unwrap_or_default();
-ui.spacing_mut().slider_width=360.;
-ui.add(eg::Slider::new(&mut self.range[0],0.0..=length).text("Start (s)").fixed_decimals(2));
-ui.add(eg::Slider::new(&mut self.range[1],0.0..=length).text("End (s)").fixed_decimals(2));
-ui.weak("Save moves the original to .Recovery after export. Save as copy keeps both.");
-ui.horizontal(|ui|{
-let [a,b]=self.range;
-if button(ui,"Preview",false){self.play(&i,a,b)}
-for (replace,label) in [(true,"Save"),(false,"Save as copy")]{if self.export.is_none()&&button(ui,label,replace){
-self.close_player();let (tx,rx)=mpsc::channel();self.export=Some(rx);let root=self.cfg.root.clone();let src=i.clone();thread::spawn(move||{let _=tx.send(trim(&root,&src,a,b,replace));});self.editing=None;self.status="Exporting…".into()
-}}
-if button(ui,"Cancel",false){self.editing=None}
-});});
-        }
     }
 }
 impl Drop for App {
     fn drop(&mut self) {
+        let file = config_path().with_file_name("rust-view.json");
+        let _ = fs::create_dir_all(file.parent().unwrap());
+        let _ = fs::write(file, json!([self.tab, self.sort]).to_string());
         self.close_player()
     }
 }
@@ -814,31 +1054,87 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(View::CancelClose);
             ctx.send_viewport_cmd(View::Visible(false))
         }
-        eg::TopBottomPanel::top("brand")
-            .frame(eg::Frame::new().fill(PANEL).inner_margin(17))
+        if self.player.item.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            self.close_player();
+            ctx.send_viewport_cmd(View::Fullscreen(false));
+        }
+        if self.player.item.is_some() {
+            eg::CentralPanel::default()
+                .frame(eg::Frame::new().fill(DARK).inner_margin(15))
+                .show(ctx, |ui| self.view_media(ui));
+            return;
+        }
+        eg::SidePanel::left("navigation")
+            .resizable(false)
+            .exact_width(210.)
+            .frame(eg::Frame::new().fill(PANEL).inner_margin(16))
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(Text::new("GALAXY").size(23.).strong().color(Color::WHITE));
-                    ui.label(Text::new("CLIPS").size(23.).strong().color(RED));
-                    ui.weak(format!("v{}", update::VERSION));
-                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                eg::ScrollArea::vertical()
+                    .id_salt("navigation-scroll")
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(Text::new("GALAXY").size(20.).strong().color(Color::WHITE));
+                            ui.label(Text::new("CLIPS").size(20.).strong().color(RED));
+                        });
+                        ui.add_space(10.);
+                        ui.weak("LIBRARY");
+                        for (id, title) in TABS.iter().enumerate() {
+                            let count = self.items.iter().filter(|i| i.tab == id).count();
+                            let active = self.tab == id && !self.settings;
+                            let fill = if active {
+                                Color::from_rgb(72, 25, 35)
+                            } else {
+                                Color::TRANSPARENT
+                            };
+                            if ui
+                                .add_sized(
+                                    [ui.available_width(), 35.],
+                                    eg::Button::new(
+                                        Text::new(format!("{title}    {count}")).color(if active {
+                                            Color::LIGHT_RED
+                                        } else {
+                                            Color::WHITE
+                                        }),
+                                    )
+                                    .fill(fill)
+                                    .corner_radius(8),
+                                )
+                                .clicked()
+                            {
+                                self.tab = id;
+                                self.settings = false;
+                            }
+                        }
+                        ui.separator();
+                        if button(ui, "Settings", self.settings) {
+                            self.draft = self.cfg.clone();
+                            self.settings = true
+                        }
                         if button(ui, "Check for updates", false) {
                             self.updater.start()
                         }
-                        if button(ui, "Exit", false) {
+                        ui.add_space((ui.available_height() - 225.).max(0.).min(300.));
+                        ui.weak("REPLAY HOTKEY");
+                        ui.label(
+                            Text::new(platform::shortcut(self.cfg.shortcuts[0]))
+                                .strong()
+                                .size(18.)
+                                .color(Color::LIGHT_RED),
+                        );
+                        if button(ui, "Refresh library", false) {
+                            self.refresh()
+                        }
+                        ui.label(if self.live() {
+                            "●  OBS Rust active"
+                        } else {
+                            "○  OBS Rust idle"
+                        });
+                        ui.weak(format!("v{}", update::VERSION));
+                        if ui.small_button("Exit Galaxy Clips").clicked() {
                             self.quit = true;
                             ctx.send_viewport_cmd(View::Close)
                         }
-                        if button(
-                            ui,
-                            if self.settings { "Library" } else { "Settings" },
-                            self.settings,
-                        ) {
-                            self.settings = !self.settings;
-                            self.draft = self.cfg.clone()
-                        }
                     });
-                });
             });
         eg::TopBottomPanel::bottom("info")
             .frame(eg::Frame::new().fill(PANEL).inner_margin(12))
@@ -854,6 +1150,12 @@ impl eframe::App for App {
                 if self.settings {
                     eg::ScrollArea::vertical().show(ui, |ui| self.preferences(ui));
                 } else {
+                    ui.label(
+                        Text::new("YOUR HIGHLIGHT VAULT")
+                            .size(23.)
+                            .strong()
+                            .color(Color::WHITE),
+                    );
                     self.controls(ui);
                     ui.separator();
                     self.gallery(ui)
@@ -868,8 +1170,8 @@ impl eframe::App for App {
 }
 pub fn run() -> eframe::Result {
     let mut viewport = eg::ViewportBuilder::default()
-        .with_inner_size([1140., 790.])
-        .with_min_inner_size([810., 610.]);
+        .with_inner_size([1380., 850.])
+        .with_min_inner_size([980., 650.]);
     if let Ok(i) = eframe::icon_data::from_png_bytes(include_bytes!("../Assets/galaxy.ico")) {
         viewport = viewport.with_icon(i)
     }

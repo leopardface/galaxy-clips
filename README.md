@@ -21,28 +21,34 @@ The first update from beta 1 installs the verified runtime once. Subsequent app-
 ## Install
 
 1. Close Galaxy Clips 2.x, including its tray icon, to free F11 and F12.
-2. Run GalaxyClips-Rust-Setup.exe from the extracted ZIP. Allow roughly 327 MB of downloads and 2 GB of free space for setup. The installer is unsigned. No admin or Rust installation is required. The two pinned archives are verified with SHA-256 before extraction. A failed installation reports details in %LOCALAPPDATA%\Programs\GalaxyClips-Rust\setup-error.txt.
+2. Run GalaxyClips-Rust-Setup.exe from the [GitHub releases page](https://github.com/leopardface/galaxy-clips/releases). Allow roughly 327 MB of downloads and 2 GB of free space for setup. The installer is unsigned. No admin or Rust installation is required. The two pinned archives are verified with SHA-256 before extraction. A failed installation reports details in %LOCALAPPDATA%\Programs\GalaxyClips-Rust\setup-error.txt.
 3. Open Galaxy Clips Rust from the desktop or Start menu. X sends the app to the tray. Double-click the tray icon to reopen it. Exit stops the engine.
 4. Start a supported game such as FiveM or Wardogs. For another game, select a running window and press Start replay, or add the executable name in Settings. Display capture records the entire default monitor, including other apps. To test without a game, select Display capture and Desktop audio, apply, then start replay.
 5. Wait for BUFFERING, play for 15 seconds and press F11. Check the saved clip and its sound. F12 saves a PNG at the configured canvas dimensions. If a shortcut is busy, use the app buttons or close the competing hotkey utility. Record session writes a separate full-length video while replay is active.
 
-## Files and settings
+## Moving from 2.13.13
 
-The default root is Videos\Galaxy Clips. The first run reads ClipFolder, CustomGameExecutables and ReplaySeconds from %APPDATA%\GalaxyClips\settings.json when available. Settings are saved separately in rust-v3.json. Stop replay before applying changes. Keep your library outside the application installation directory. Uninstall from Windows Apps after exiting from the tray.
+This release brings the Highlight Vault sidebar, inline player and editor to Rust. If you already used a Rust beta, stop replay and choose Settings → Import v2.13 settings. Check the folder, capture mode, shortcuts and audio source before pressing Apply settings. Display capture records the default monitor and can include private windows. Settings are saved separately in %APPDATA%\GalaxyClips\rust-v3.json. Startup is opt-in. Exit the older app before starting this one.
 
-Each game has Clips, Edited Clips, Full Sessions and Screenshots folders. Recordings use MKV. Click a thumbnail for FFplay playback. Space pauses, F toggles fullscreen and Esc closes the viewer. Trim sets a start and end time in seconds. Preview plays that interval. Save as copy keeps the original. Save exports an H.264/AAC MP4 and checks its duration before moving the original to .Recovery in the library root. Remove also uses .Recovery. Restore manually by removing the numeric prefix and .bak suffix and moving the file back. Recovery files use disk space until manually removed.
+Galaxy Clips reads the original folder, game list, replay length, frame rate, numeric canvas and output resolutions, cursor, supported hotkeys, capture source, audio mode and supported encoders from settings.json. A desktop-sized canvas defaults to 1080p. Recording quality is approximated by bitrate. The four library categories support older folders, dated filenames and nested edits without reorganising the files. The last tab and sort are saved on exit.
 
-Share supports named Discord webhooks up to 20 MiB per file, with an optional numeric user ID. The app reads compatible v2 destinations, stores new ones separately with Windows DPAPI and sends only when you press Send. YouTube opens Studio for manual upload.
+## Library and editor
+
+Click a card to play it. Ctrl-click or hold to select multiple items. Remove moves files into .Recovery in the library root. Restore by removing the numeric prefix and .bak suffix and moving the file back. Recovery files continue to use disk space. Click a screenshot, scroll to zoom, drag to pan and double-click to reset.
+
+Press Space to play or pause. Drag the white handles to trim and click the bar to seek. Preview uses a 960 × 540 frame at up to 30 fps and a separate FFplay audio process. The preview resolution does not set export resolution. Export options include cropping, rotation, speed, volume, caption placement, H.264, HEVC, AV1 and GIF. These effects are applied when saving. Save as copy keeps both files. Save checks the output duration and file metadata before moving the original to .Recovery. A locked source gets several retries. If those fail, both files are retained.
+
+## Sharing
+
+Set up Discord destinations under Share. The per-file cap is 20 MiB. For YouTube, open Settings → YouTube account, enter your Google Desktop OAuth profile with YouTube Data API v3 enabled, then sign in through your browser. A custom v2 profile is read if available. No Google credentials ship in the repository. Stored credentials use Windows DPAPI. Select a video, choose Share, set visibility and review the title before uploading. Uploads default to private. A multi-file upload can succeed for some files before a later file fails. Check the destination before retrying.
 
 ## Beta limitations
 
-The Windows release was cross-compiled. Installer execution, capture, global keys, hardware encoding, Discord and tray operation still require Windows testing. Tests cover game matching, folder layout and FFmpeg export including invalid ranges and original recovery. The app checks OBS video source width, which cannot guarantee a game supplies usable frames. Check a short recording before relying on it. Game capture uses the supplied OBS Rust game capture plugin. Compatibility with protected titles varies. No anti-cheat guarantee is made.
-
-This version has fixed F11/F12, separate playback, a default monitor, x264 and NVIDIA H.264 choices, and a 2 GB replay memory limit. Built-in YouTube OAuth, multi-selection, AV1 recording, automatic Windows startup, custom hotkeys, the integrated timeline player and the original overlay notifications have not been ported. The game list is explicit. Add unknown games manually. Screenshot conversion uses the OBS output scaled to canvas size.
+Live capture, device-specific NVENC support, global shortcuts, tray behaviour, audio synchronisation and account uploads need testing on Windows. NVIDIA HEVC and AV1 require compatible hardware. Display selection uses the default monitor. Replay is limited to 2 GB. Screenshot output is scaled to the canvas. Save alerts use Windows notifications. The original filmstrip, fast stream-copy cut, restart-persistent replacement queue and exact WPF overlay are not included. Add unknown game executables in Settings. Keep your media outside the installation directory.
 
 ## Rebuild
 
-Install Rust stable for x64 MSVC, Visual Studio C++ Build Tools with Windows SDK, and NSIS 3. Run BUILD.cmd in the source directory. Install the resulting setup EXE so the Rust app runs next to the OBS Rust DLL and muxer. The included release was built with Rust 1.91.1 targeting x86_64-pc-windows-gnu and NSIS 3.11. For Linux tests use cargo test --locked with ffmpeg and ffprobe on PATH.
+Install Rust stable for x64 MSVC, Visual Studio C++ Build Tools with Windows SDK, and NSIS 3. Run BUILD.cmd in the source directory. Install the resulting setup EXE so the Rust app runs next to the OBS Rust DLL and muxer. GitHub Actions builds the Windows MSVC target with NSIS. For Linux tests use cargo test --locked with ffmpeg and ffprobe on PATH.
 
 ## Components
 

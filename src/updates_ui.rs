@@ -16,7 +16,11 @@ pub struct Updater {
 impl Default for Updater {
     fn default() -> Self {
         let repo = fs::read_to_string(config_path().with_file_name("update-repository.txt"))
-            .unwrap_or_else(|_| option_env!("GALAXY_REPO").unwrap_or_default().into());
+            .unwrap_or_else(|_| {
+                option_env!("GALAXY_REPO")
+                    .unwrap_or("leopardface/galaxy-clips")
+                    .into()
+            });
         Self {
             open: false,
             repo,

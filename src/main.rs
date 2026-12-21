@@ -1,7 +1,13 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod editor;
+mod legacy;
+#[cfg(windows)]
+mod player;
 mod update;
 #[cfg(windows)]
 mod updates_ui;
+#[cfg(windows)]
+mod youtube;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -27,6 +33,10 @@ struct Config {
     size: [u32; 2],
     encoder: String,
     bitrate: u32,
+    shortcuts: [[u32; 2]; 2],
+    startup: bool,
+    minimized: bool,
+    notifications: bool,
 }
 fn config_path() -> PathBuf {
     PathBuf::from(std::env::var_os("APPDATA").unwrap_or_default())
@@ -50,6 +60,10 @@ impl Default for Config {
             size: [1920, 1080],
             encoder: "obs_x264".into(),
             bitrate: 12000,
+            shortcuts: [[122, 0], [123, 0]],
+            startup: false,
+            minimized: false,
+            notifications: true,
         }
     }
 }
@@ -60,20 +74,13 @@ fn config() -> Config {
             return c;
         }
     }
-    let mut c = Config::default();
-    if let Ok(s) = fs::read(p.with_file_name("settings.json")) {
-        if let Ok(v) = serde_json::from_slice::<Value>(&s) {
-            if let Some(r) = v["ClipFolder"].as_str().filter(|s| !s.is_empty()) {
-                c.root = r.into()
-            }
-            c.custom = v["CustomGameExecutables"]
-                .as_str()
-                .unwrap_or_default()
-                .into();
-            c.seconds = v["ReplaySeconds"].as_u64().unwrap_or(120).clamp(10, 600) as u32;
-        }
-    }
-    c
+    legacy_config().unwrap_or_default()
+}
+fn legacy_config() -> Option<Config> {
+    let data = fs::read(config_path().with_file_name("settings.json")).ok()?;
+    Some(legacy::settings(
+        &serde_json::from_slice(data.strip_prefix(&[239, 187, 191]).unwrap_or(&data)).ok()?,
+    ))
 }
 fn stamp() -> u128 {
     SystemTime::now()
@@ -113,14 +120,15 @@ struct Item {
     bytes: u64,
 }
 fn scan(root: &Path) -> Vec<Item> {
-    fn visit(p: &Path, depth: usize, items: &mut Vec<Item>) {
+    fn visit(root: &Path, p: &Path, depth: usize, items: &mut Vec<Item>) {
         for entry in fs::read_dir(p).into_iter().flatten().flatten() {
             let f = entry.path();
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            if kind.is_dir() && depth < 3 {
-                visit(&f, depth + 1, items)
+            if kind.is_dir() && depth < 32 && !entry.file_name().to_string_lossy().starts_with('.')
+            {
+                visit(root, &f, depth + 1, items)
             }
             if !kind.is_file() {
                 continue;
@@ -131,28 +139,20 @@ fn scan(root: &Path) -> Vec<Item> {
                 .to_string_lossy()
                 .to_ascii_lowercase();
             let image = matches!(&*ext, "png" | "jpg" | "jpeg");
-            if !(image || matches!(&*ext, "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v")) {
+            if !(image
+                || matches!(
+                    &*ext,
+                    "mp4" | "mkv" | "mov" | "webm" | "avi" | "m4v" | "ts" | "gif" | "flv"
+                ))
+            {
                 continue;
             }
-            let parent = p.file_name().unwrap_or_default().to_string_lossy();
-            let folder = TABS.iter().position(|x| x.eq_ignore_ascii_case(&parent));
-            let name = if depth == 0 || depth == 1 && folder.is_some() {
-                "Unsorted".into()
-            } else if folder.is_some() {
-                p.parent()
-                    .unwrap()
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                parent.into_owned()
-            };
+            let (name, tab) = legacy::classify(f.strip_prefix(root).unwrap(), image);
             if let Ok(m) = entry.metadata() {
                 items.push(Item {
                     path: f,
                     game: name,
-                    tab: if image { 3 } else { folder.unwrap_or(0) },
+                    tab,
                     date: m.modified().unwrap_or(UNIX_EPOCH),
                     bytes: m.len(),
                 })
@@ -160,7 +160,7 @@ fn scan(root: &Path) -> Vec<Item> {
         }
     }
     let mut v = vec![];
-    visit(root, 0, &mut v);
+    visit(root, root, 0, &mut v);
     v.sort_by_key(|x| std::cmp::Reverse(x.date));
     v
 }
@@ -195,65 +195,24 @@ fn duration(p: &Path) -> f64 {
         .and_then(|v| String::from_utf8_lossy(&v.stdout).trim().parse().ok())
         .unwrap_or_default()
 }
-fn trim(root: &Path, item: &Item, start: f64, end: f64, replace: bool) -> Res<String> {
-    if !(start >= 0. && end - start >= 0.1 && end <= duration(&item.path) + 0.05) {
-        return Err("Check the trim range".into());
-    }
-    let dir = root.join(&item.game).join(TABS[1]);
-    fs::create_dir_all(&dir).map_err(err)?;
-    let out = dir.join(format!("Edit-{}.mp4", stamp()));
-    let r = command("ffmpeg")
-        .args([
-            "-v",
-            "error",
-            "-nostdin",
-            "-n",
-            "-ss",
-            &start.to_string(),
-            "-i",
-        ])
-        .arg(&item.path)
-        .args([
-            "-t",
-            &(end - start).to_string(),
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "18",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-        ])
-        .arg(&out)
-        .output()
-        .map_err(err)?;
-    if !r.status.success() || (duration(&out) - (end - start)).abs() > 0.25 || duration(&out) <= 0.
-    {
-        return Err(format!(
-            "Export failed. Original kept. {}",
-            String::from_utf8_lossy(&r.stderr)
-        ));
-    }
-    if replace {
-        let m = fs::metadata(&item.path).map_err(err)?;
-        if m.len() != item.bytes || m.modified().ok() != Some(item.date) {
-            return Err("Saved edit. Original changed and was kept.".into());
-        }
-        archive(root, item).map_err(|e| format!("Saved edit. Original kept: {e}"))?;
-    }
-    Ok(format!("Saved {}", out.display()))
+#[cfg(test)]
+fn trim(root: &Path, i: &Item, a: f64, b: f64, replace: bool) -> Res<String> {
+    editor::export(root, i, a, b, replace, &editor::Edit::default())
 }
 fn archive(root: &Path, i: &Item) -> Res<()> {
     let dir = root.join(".Recovery");
     fs::create_dir_all(&dir).map_err(err)?;
     let path = dir.join(format!(
         "{}-{}.bak",
-        stamp(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos(),
         i.path.file_name().unwrap().to_string_lossy()
     ));
+    if path.exists() {
+        return Err("Recovery destination exists".into());
+    }
     fs::rename(&i.path, path).map_err(err)
 }
 fn err(e: impl std::fmt::Display) -> String {

@@ -268,9 +268,11 @@ impl Engine {
         Ok(())
     }
     fn dir(&self, tab: usize) -> Res<PathBuf> {
-        let dir = self.root.join(&self.name).join(TABS[tab]);
-        fs::create_dir_all(&dir).map_err(err)?;
-        Ok(dir)
+        let base = self.root.join(&self.name);
+        for folder in TABS {
+            fs::create_dir_all(base.join(folder)).map_err(err)?
+        }
+        Ok(base.join(TABS[tab]))
     }
     unsafe fn output(&self, id: &str, settings: Value) -> Res<P> {
         let b = &self.api;

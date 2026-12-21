@@ -41,6 +41,7 @@ Section
  done:
 SectionEnd
 Section "Uninstall"
+ DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GalaxyClipsRust"
  Delete "$DESKTOP\Galaxy Clips Rust.lnk"
  Delete "$SMPROGRAMS\Galaxy Clips Rust.lnk"
  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\GalaxyClipsRust"
