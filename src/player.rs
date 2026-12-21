@@ -7,8 +7,22 @@ use std::{
     thread,
     time::Instant,
 };
-const W: usize = 1280;
-const H: usize = 720;
+fn preview_size(path: &Path, max: usize) -> Option<[usize; 2]> {
+    let out = command("ffprobe")
+        .args(["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height:stream_side_data=rotation", "-of", "json"])
+        .arg(path).output().ok()?;
+    if !out.status.success() { return None; }
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let stream = &data["streams"][0];
+    let mut w = stream["width"].as_u64()? as usize;
+    let mut h = stream["height"].as_u64()? as usize;
+    if w == 0 || h == 0 || max == 0 { return None; }
+    if stream["side_data_list"].as_array().is_some_and(|items| items.iter().any(|v| v["rotation"].as_i64().is_some_and(|r| r.rem_euclid(180) == 90))) {
+        std::mem::swap(&mut w, &mut h);
+    }
+    let ratio = (max as f64 / w.max(h) as f64).min(1.);
+    Some([((w as f64 * ratio).round() as usize).max(1), ((h as f64 * ratio).round() as usize).max(1)])
+}
 const RATE: f64 = 30.;
 const ACCENT: Color = Color::from_rgb(222, 37, 66);
 const SAMPLES: usize = 12;
@@ -69,6 +83,7 @@ pub struct Player {
     texture: Option<eg::TextureHandle>,
     frames: Option<Receiver<Vec<u8>>>,
     number: u64,
+    frame_size: [usize; 2],
     video: Option<Child>,
     audio: Option<Child>,
     volume: u32,
@@ -130,6 +145,7 @@ impl Player {
                 duration(&item.path)
             };
             self.range = [0., self.length];
+            self.frame_size = preview_size(&item.path, ctx.input(|i| i.max_texture_side) as usize).unwrap_or([1280, 720]);
         }
         self.item = Some(item);
         if !photo {
@@ -158,9 +174,11 @@ impl Player {
         self.base = pos.clamp(0., (self.length - 0.035).max(0.));
         self.position = self.base;
         self.number = 0;
+        let [w, h] = self.frame_size;
+        let filter = format!("fps=30,scale={w}:{h},setsar=1");
         let mut cmd = command("ffmpeg");
         cmd.args(["-v","error","-nostdin","-ss",&self.base.to_string(),"-i"]).arg(&self.item.as_ref().unwrap().path)
- .args(["-an","-vf","fps=30,scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1","-pix_fmt","rgba","-f","rawvideo"]);
+ .args(["-an","-vf",&filter,"-pix_fmt","rgba","-f","rawvideo"]);
         if !play {
             cmd.args(["-frames:v", "1"]);
         }
@@ -168,9 +186,9 @@ impl Player {
         match result {
             Ok(mut child) => {
                 let mut out = child.stdout.take().unwrap();
-                let (tx, rx) = mpsc::sync_channel(3);
+                let (tx, rx) = mpsc::sync_channel(2);
                 thread::spawn(move || loop {
-                    let mut bytes = vec![0; W * H * 4];
+                    let mut bytes = vec![0; w * h * 4];
                     if out.read_exact(&mut bytes).is_err() || tx.send(bytes).is_err() {
                         break;
                     }
@@ -214,7 +232,7 @@ impl Player {
             }
         }
         if let Some(bytes) = last {
-            let im = eg::ColorImage::from_rgba_unmultiplied([W, H], &bytes);
+            let im = eg::ColorImage::from_rgba_unmultiplied(self.frame_size, &bytes);
             if let Some(t) = self.texture.as_mut() {
                 t.set(im, Default::default())
             } else {
@@ -535,28 +553,6 @@ impl Player {
                         ));
                     } else {
                         if edit {
-                            if ui
-                                .add_enabled(
-                                    !busy && self.length >= 0.1,
-                                    eg::Button::new(
-                                        eg::RichText::new("Save as copy").color(Color::WHITE),
-                                    )
-                                    .fill(ACCENT)
-                                    .corner_radius(7),
-                                )
-                                .clicked()
-                            {
-                                action = Action::Save(false)
-                            }
-                            if ui
-                                .add_enabled(!busy && self.length >= 0.1, eg::Button::new("Save"))
-                                .on_hover_text(
-                                    "Move the original to .Recovery after verifying the export",
-                                )
-                                .clicked()
-                            {
-                                action = Action::Save(true)
-                            }
                             if ui.button("Export settings").clicked() {
                                 self.options = !self.options
                             }
@@ -578,7 +574,7 @@ impl Player {
         let controls_height = if photo || self.fullscreen {
             0.
         } else if edit {
-            188.
+            234.
         } else {
             94.
         };
@@ -745,6 +741,31 @@ impl Player {
                                 self.seek(self.range[0], true)
                             }
                         });
+                    });
+                    ui.separator();
+                    ui.with_layout(eg::Layout::right_to_left(eg::Align::Center), |ui| {
+                            if ui
+                                .add_enabled(
+                                    !busy && self.length >= 0.1,
+                                    eg::Button::new(
+                                        eg::RichText::new("Save as copy").color(Color::WHITE),
+                                    )
+                                    .fill(Color::from_gray(55))
+                                    .corner_radius(7),
+                                )
+                                .clicked()
+                            {
+                                action = Action::Save(false)
+                            }
+                            if ui
+                                .add_enabled(!busy && self.length >= 0.1, eg::Button::new("Save").fill(ACCENT))
+                                .on_hover_text(
+                                    "Move the original to .Recovery after verifying the export",
+                                )
+                                .clicked()
+                            {
+                                action = Action::Save(true)
+                            }
                     });
                 }
             });
