@@ -6,7 +6,7 @@ enum ResultMessage {
     Installed,
 }
 pub struct Updater {
-    pub open: bool,
+    pub auto_check: bool,
     repo: String,
     message: String,
     found: Option<update::Release>,
@@ -22,7 +22,7 @@ impl Default for Updater {
                     .into()
             });
         Self {
-            open: false,
+            auto_check: fs::read_to_string(config_path().with_file_name("auto-update.txt")).map(|s| s.trim() != "off").unwrap_or(true),
             repo,
             message: String::new(),
             found: None,
@@ -33,7 +33,6 @@ impl Default for Updater {
 }
 impl Updater {
     pub fn start(&mut self) {
-        self.open = true;
         if self.task.is_some() {
             return;
         }
@@ -80,16 +79,14 @@ impl Updater {
         }
         false
     }
-    pub fn show(&mut self, ctx: &eg::Context, busy: bool) -> bool {
+    pub fn available(&self) -> bool { self.found.is_some() }
+    pub fn message(&self) -> &str { &self.message }
+    pub fn show(&mut self, ui: &mut eg::Ui, busy: bool) -> bool {
         let mut requested = false;
-        if !self.open {
-            return false;
+        if ui.checkbox(&mut self.auto_check, "Automatically check for updates on startup").changed() {
+            let path = config_path().with_file_name("auto-update.txt");
+            if let Err(e) = fs::create_dir_all(path.parent().unwrap()).and_then(|_| fs::write(&path, if self.auto_check { "on" } else { "off" })) { self.message = err(e); }
         }
-        eg::Window::new("Galaxy Clips updates")
-            .collapsible(false)
-            .resizable(false)
-            .default_width(450.)
-            .show(ctx, |ui| {
                 ui.label(format!("Installed   v{}", update::VERSION));
                 ui.label("Public GitHub repository");
                 ui.add_enabled_ui(self.task.is_none(), |ui| {
@@ -135,10 +132,7 @@ impl Updater {
                         requested = true;
                     }
                 }
-                if !self.installing && ui.button("Close").clicked() {
-                    self.open = false
-                }
-            });
+
         requested
     }
     pub fn download(&mut self) {

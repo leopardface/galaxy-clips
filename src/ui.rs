@@ -238,6 +238,7 @@ impl App {
         if s.cfg.minimized {
             ctx.send_viewport_cmd(View::Minimized(true));
         }
+        if s.updater.auto_check { s.updater.start(); }
         s.refresh();
         s
     }
@@ -369,7 +370,7 @@ impl App {
             } else {
                 self.missed = 0
             }
-        } else if self.cfg.auto && !self.paused && !self.settings && !self.updater.open {
+        } else if self.cfg.auto && !self.paused && !self.settings && !self.updater.installing {
             if let Some(t) = self
                 .targets
                 .iter()
@@ -668,9 +669,12 @@ impl App {
                     }
                     _ => {
         ui.heading("Updates");
-        ui.label(format!("Installed version: v{}", update::VERSION));
-        if button(ui, "Check for updates", false) {
-            self.updater.start()
+        let busy = self.session() || self.export.is_some() || self.pending.is_some();
+        if self.updater.show(ui, busy) {
+            self.paused = true;
+            self.stop();
+            self.engine = None;
+            self.updater.download();
         }
 
                     }
@@ -1191,7 +1195,11 @@ impl eframe::App for App {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(View::CancelClose)
             }
-            let _ = self.updater.show(ctx, false);
+            eg::CentralPanel::default().show(ctx, |ui| {
+                ui.heading("Installing Galaxy Clips update");
+                ui.spinner();
+                ui.label(self.updater.message());
+            });
             return;
         }
         self.poll(ctx);
@@ -1258,7 +1266,7 @@ impl eframe::App for App {
                             self.draft = self.cfg.clone();
                             self.settings = true
                         }
-                        ui.add_space((ui.available_height() - 135.).max(0.));
+                        ui.add_space((ui.available_height() - if self.updater.available() { 165. } else { 135. }).max(0.));
                         ui.separator();
                         ui.colored_label(MUTED, "REPLAY HOTKEY");
                         ui.label(
@@ -1272,6 +1280,11 @@ impl eframe::App for App {
                         } else {
                             "○  OBS Rust idle"
                         });
+                        if self.updater.available() && ui.button(Text::new("↓ Update available").strong().color(Color::LIGHT_RED)).clicked() {
+                            self.draft = self.cfg.clone();
+                            self.settings = true;
+                            self.settings_page = 4;
+                        }
                         ui.colored_label(MUTED, format!("v{}", update::VERSION));
                     });
             });
@@ -1301,12 +1314,7 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
-        if self.updater.show(ctx, self.session() || self.export.is_some() || self.pending.is_some()) {
-            self.paused = true;
-            self.stop();
-            self.engine = None;
-            self.updater.download();
-        }
+
     }
 }
 pub fn run() -> eframe::Result {
