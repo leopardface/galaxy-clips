@@ -1,5 +1,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 mod editor;
+#[cfg(any(windows, test))]
+mod gallery;
 mod legacy;
 #[cfg(windows)]
 mod player;

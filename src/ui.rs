@@ -12,6 +12,7 @@ use std::{
 };
 const RED: Color = Color::from_rgb(225, 37, 67);
 const PANEL: Color = Color::from_rgb(23, 23, 27);
+const MUTED: Color = Color::from_rgb(174, 174, 186);
 const DARK: Color = Color::from_rgb(13, 13, 16);
 fn button(ui: &mut eg::Ui, label: &str, active: bool) -> bool {
     ui.add(
@@ -103,6 +104,8 @@ impl App {
     fn new(ctx: &eg::Context) -> Self {
         let mut v = eg::Visuals::dark();
         v.panel_fill = DARK;
+        v.widgets.noninteractive.fg_stroke.color = Color::from_gray(218);
+        v.widgets.inactive.fg_stroke.color = Color::from_gray(226);
         v.window_fill = PANEL;
         v.selection.bg_fill = RED;
         v.hyperlink_color = Color::LIGHT_RED;
@@ -539,7 +542,10 @@ impl App {
                 .step_by(500.)
                 .text("Video bitrate (kbps)"),
         );
-        ui.weak("Replay memory limit 2 GB. A high bitrate may shorten long replays.");
+        ui.colored_label(
+            MUTED,
+            "Replay memory limit 2 GB. A high bitrate may shorten long replays.",
+        );
         if button(ui, "Apply settings", true) {
             self.status = self.save_settings().unwrap_or_else(|e| e)
         }
@@ -585,10 +591,13 @@ impl App {
                         }
                     });
             }
-            ui.weak(format!(
-                "{}p   /   {} fps   /   {}s   /   {} audio",
-                self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio
-            ));
+            ui.colored_label(
+                MUTED,
+                format!(
+                    "{}p   /   {} fps   /   {}s   /   {} audio",
+                    self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio
+                ),
+            );
         });
         ui.horizontal_wrapped(|ui| {
             if button(ui, if live { "Stop replay" } else { "Start replay" }, !live) {
@@ -685,7 +694,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.add(
                 eg::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by game or filename")
+                    .hint_text(Text::new("Filter by game or filename").color(MUTED))
                     .desired_width(230.),
             );
             for (id, n) in ["Newest", "Largest", "Longest"].iter().enumerate() {
@@ -734,125 +743,101 @@ impl App {
                     self.sharing = self.batch.first().cloned()
                 }
             } else {
-                ui.weak("Ctrl-click or hold to select multiple clips");
+                ui.colored_label(MUTED, "Ctrl-click or hold to select multiple clips");
             }
         });
         if list.is_empty() {
             ui.add_space(50.);
             ui.vertical_centered(|ui| {
                 ui.heading("No matching files");
-                ui.weak(format!(
-                    "Start replay and press {} for clips or {} for screenshots.",
-                    platform::shortcut(self.cfg.shortcuts[0]),
-                    platform::shortcut(self.cfg.shortcuts[1])
-                ));
+                ui.colored_label(
+                    MUTED,
+                    format!(
+                        "Start replay and press {} for clips or {} for screenshots.",
+                        platform::shortcut(self.cfg.shortcuts[0]),
+                        platform::shortcut(self.cfg.shortcuts[1])
+                    ),
+                );
             });
             return;
         }
-        let cols = ((ui.available_width() / 286.) as usize).max(1);
-        let width = (ui.available_width() + 10.) / cols as f32 - 10.;
         for i in &list {
             if !self.cache.contains_key(&i.path) {
                 self.cache.insert(i.path.clone(), (0., None));
                 let _ = self.jobs.send(i.clone());
             }
         }
-        eg::ScrollArea::vertical().show(ui, |ui| {
-            for row in list.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    for i in row {
-                        eg::Frame::new()
-                            .fill(PANEL)
-                            .corner_radius(12)
-                            .inner_margin(10)
-                            .show(ui, |ui| {
-                                ui.set_width(width - 20.);
-                                let (seconds, tex) = self.cache.get(&i.path).unwrap();
-                                let sec = *seconds;
-                                let (rect, click) = ui.allocate_exact_size(
-                                    eg::vec2(width - 20., (width - 20.) * 0.5625),
-                                    eg::Sense::click(),
-                                );
-                                ui.painter().rect_filled(rect, 8, Color::BLACK);
-                                if let Some(t) = tex {
-                                    eg::Image::new(t).corner_radius(8).paint_at(ui, rect)
-                                }
-                                let caption = if i.tab == 3 {
-                                    "View".into()
-                                } else {
-                                    format!("▶   {}:{:02}", sec as u64 / 60, sec as u64 % 60)
-                                };
-                                let badge = eg::Rect::from_min_size(
-                                    rect.left_bottom() + eg::vec2(7., -30.),
-                                    eg::vec2(83., 24.),
-                                );
-                                ui.painter()
-                                    .rect_filled(badge, 6, Color::from_black_alpha(210));
-                                ui.painter().text(
-                                    badge.center(),
-                                    eg::Align2::CENTER_CENTER,
-                                    caption,
-                                    eg::FontId::proportional(14.),
-                                    Color::WHITE,
-                                );
-                                let marked = self.marked.iter().position(|x| x.path == i.path);
-                                if marked.is_some() {
-                                    ui.painter().rect_stroke(
-                                        rect,
-                                        8,
-                                        eg::Stroke::new(3., RED),
-                                        eg::StrokeKind::Inside,
-                                    );
-                                }
-                                let held = click.is_pointer_button_down_on()
-                                    && ui.input(|s| {
-                                        s.pointer.button_down(eg::PointerButton::Primary)
-                                            && s.pointer
-                                                .press_start_time()
-                                                .is_some_and(|t| s.time - t > 0.45)
-                                    });
-                                if held && marked.is_none() {
-                                    self.marked.push(i.clone())
-                                }
-                                if click.on_hover_text(i.path.to_string_lossy()).clicked() {
-                                    if !self.marked.is_empty() || ui.input(|s| s.modifiers.ctrl) {
-                                        if let Some(pos) = marked {
-                                            self.marked.remove(pos);
-                                        } else {
-                                            self.marked.push(i.clone())
-                                        }
-                                    } else {
-                                        self.player.open(ui.ctx(), i.clone(), sec, true)
-                                    }
-                                }
-                                ui.horizontal(|ui| {
-                                    if ui.link(&i.game).clicked() {
-                                        self.filter = i.game.clone()
-                                    }
-                                    ui.weak(format!("{:.1} MB", i.bytes as f64 / 1e6));
-                                });
-                                ui.horizontal_wrapped(|ui| {
-                                    if i.tab != 3 && ui.small_button("Trim").clicked() {
-                                        self.player.open(ui.ctx(), i.clone(), sec, false)
-                                    }
-                                    if ui.small_button("Locate").clicked() {
-                                        let _ = Command::new("explorer.exe")
-                                            .arg("/select,")
-                                            .arg(&i.path)
-                                            .spawn();
-                                    }
-                                    if ui.small_button("Share").clicked() {
-                                        self.batch = vec![i.clone()];
-                                        self.sharing = Some(i.clone())
-                                    }
-                                    if ui.small_button("Remove").clicked() {
-                                        self.batch = vec![i.clone()];
-                                        self.remove = Some(i.clone())
-                                    }
-                                });
-                            });
-                    }
+        gallery::grid(ui, &list, |ui, i| {
+            let (seconds, tex) = self.cache.get(&i.path).unwrap();
+            let sec = *seconds;
+            let (rect, click) = gallery::preview(ui);
+            ui.painter().rect_filled(rect, 8, Color::BLACK);
+            if let Some(t) = tex {
+                eg::Image::new(t).corner_radius(8).paint_at(ui, rect)
+            }
+            let caption = if i.tab == 3 {
+                "View".into()
+            } else {
+                format!("▶   {}:{:02}", sec as u64 / 60, sec as u64 % 60)
+            };
+            let badge = eg::Rect::from_min_size(
+                rect.left_bottom() + eg::vec2(7., -30.),
+                eg::vec2(83., 24.),
+            );
+            ui.painter()
+                .rect_filled(badge, 6, Color::from_black_alpha(210));
+            ui.painter().text(
+                badge.center(),
+                eg::Align2::CENTER_CENTER,
+                caption,
+                eg::FontId::proportional(14.),
+                Color::WHITE,
+            );
+            let marked = self.marked.iter().position(|x| x.path == i.path);
+            if marked.is_some() {
+                ui.painter()
+                    .rect_stroke(rect, 8, eg::Stroke::new(3., RED), eg::StrokeKind::Inside);
+            }
+            let held = click.is_pointer_button_down_on()
+                && ui.input(|s| {
+                    s.pointer.button_down(eg::PointerButton::Primary)
+                        && s.pointer
+                            .press_start_time()
+                            .is_some_and(|t| s.time - t > 0.45)
                 });
+            if held && marked.is_none() {
+                self.marked.push(i.clone())
+            }
+            if click.on_hover_text(i.path.to_string_lossy()).clicked() {
+                if !self.marked.is_empty() || ui.input(|s| s.modifiers.ctrl) {
+                    if let Some(pos) = marked {
+                        self.marked.remove(pos);
+                    } else {
+                        self.marked.push(i.clone())
+                    }
+                } else {
+                    self.player.open(ui.ctx(), i.clone(), sec, true)
+                }
+            }
+            use gallery::Action;
+            match gallery::footer(ui, &i.game, i.bytes, i.tab == 3) {
+                Some(Action::Filter) => self.filter = i.game.clone(),
+                Some(Action::Trim) => self.player.open(ui.ctx(), i.clone(), sec, false),
+                Some(Action::Locate) => {
+                    let _ = Command::new("explorer.exe")
+                        .arg("/select,")
+                        .arg(&i.path)
+                        .spawn();
+                }
+                Some(Action::Share) => {
+                    self.batch = vec![i.clone()];
+                    self.sharing = Some(i.clone())
+                }
+                Some(Action::Remove) => {
+                    self.batch = vec![i.clone()];
+                    self.remove = Some(i.clone())
+                }
+                None => {}
             }
         });
     }
@@ -942,7 +927,7 @@ impl App {
                 ui.separator();
                 ui.strong("YouTube");
                 if self.yt.refresh_token.is_empty() {
-                    ui.weak("Connect in Settings → YouTube account");
+                    ui.colored_label(MUTED, "Connect in Settings → YouTube account");
                 } else if self.batch.iter().all(|i| i.tab != 3) {
                     ui.add(
                         eg::TextEdit::singleline(&mut self.yt_title)
@@ -1077,7 +1062,7 @@ impl eframe::App for App {
                             ui.label(Text::new("CLIPS").size(20.).strong().color(RED));
                         });
                         ui.add_space(10.);
-                        ui.weak("LIBRARY");
+                        ui.colored_label(MUTED, "LIBRARY");
                         for (id, title) in TABS.iter().enumerate() {
                             let count = self.items.iter().filter(|i| i.tab == id).count();
                             let active = self.tab == id && !self.settings;
@@ -1114,7 +1099,7 @@ impl eframe::App for App {
                             self.updater.start()
                         }
                         ui.add_space((ui.available_height() - 225.).max(0.).min(300.));
-                        ui.weak("REPLAY HOTKEY");
+                        ui.colored_label(MUTED, "REPLAY HOTKEY");
                         ui.label(
                             Text::new(platform::shortcut(self.cfg.shortcuts[0]))
                                 .strong()
@@ -1129,7 +1114,7 @@ impl eframe::App for App {
                         } else {
                             "○  OBS Rust idle"
                         });
-                        ui.weak(format!("v{}", update::VERSION));
+                        ui.colored_label(MUTED, format!("v{}", update::VERSION));
                         if ui.small_button("Exit Galaxy Clips").clicked() {
                             self.quit = true;
                             ctx.send_viewport_cmd(View::Close)
