@@ -40,7 +40,7 @@ fn clip_timestamp(date: std::time::SystemTime) -> String {
 fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
     let p = ui.painter();
     let c = eg::pos2(rect.left() + 13., rect.center().y);
-    let stroke = eg::Stroke::new(1.5, color);
+    let stroke = eg::Stroke::new(1.5_f32, color);
     let at = |x: f32, y: f32| c + eg::vec2(x, y);
     let line = |a, b| p.line_segment([a, b], stroke);
     match id {
@@ -926,7 +926,7 @@ impl App {
             let marked = self.marked.iter().position(|x| x.path == i.path);
             if marked.is_some() {
                 ui.painter()
-                    .rect_stroke(rect, 8, eg::Stroke::new(3., RED), eg::StrokeKind::Inside);
+                    .rect_stroke(rect, 8, eg::Stroke::new(3.0_f32, RED), eg::StrokeKind::Inside);
             }
             let held = click.is_pointer_button_down_on()
                 && ui.input(|s| {

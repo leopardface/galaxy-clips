@@ -124,7 +124,7 @@ pub fn chime(shot: bool) {
             sound.as_ptr().cast(),
             nil(),
             SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-        ) == 0 { MessageBeep(0xFFFFFFFF); }
+        ) == 0 { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0xFFFFFFFF); }
     }
 }
 pub enum Event {
