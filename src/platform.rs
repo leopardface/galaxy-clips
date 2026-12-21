@@ -119,13 +119,13 @@ pub fn chime(shot: bool) {
     } else {
         include_bytes!("../Assets/replay.wav")
     };
-    unsafe {
-        if PlaySoundW(
-            sound.as_ptr().cast(),
-            nil(),
-            SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-        ) == 0 { windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0xFFFFFFFF); }
-    }
+    std::thread::spawn(move || unsafe {
+        if PlaySoundW(sound.as_ptr().cast(), nil(), SND_MEMORY | SND_NODEFAULT) == 0 {
+            if windows_sys::Win32::System::Diagnostics::Debug::MessageBeep(0xFFFFFFFF) == 0 {
+                Beep(if shot { 1050 } else { 750 }, 160);
+            }
+        }
+    });
 }
 pub enum Event {
     Save,
@@ -203,6 +203,42 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
     }
     DefWindowProcW(h, msg, wp, lp)
 }
+struct ToastPaint {
+    label: Vec<u16>,
+    background: u32,
+    foreground: u32,
+    accent: u32,
+}
+unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    if msg == WM_PAINT {
+        let mut ps: PAINTSTRUCT = zeroed();
+        let dc = BeginPaint(h, &mut ps);
+        let data = GetWindowLongPtrW(h, GWLP_USERDATA) as *const ToastPaint;
+        if !data.is_null() && !dc.is_null() {
+            let data = &*data;
+            let mut area: RECT = zeroed();
+            GetClientRect(h, &mut area);
+            let bg = CreateSolidBrush(data.background);
+            FillRect(dc, &area, bg);
+            DeleteObject(bg);
+            let accent = CreateSolidBrush(data.accent);
+            let stripe = RECT { left: 0, top: 0, right: 5, bottom: area.bottom };
+            FillRect(dc, &stripe, accent);
+            DeleteObject(accent);
+            SetBkMode(dc, TRANSPARENT as i32);
+            SetTextColor(dc, data.foreground);
+            let old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+            TextOutW(dc, 20, 12, wide("Galaxy Clips").as_ptr(), 12);
+            TextOutW(dc, 20, 34, data.label.as_ptr(), (data.label.len()-1) as i32);
+            SelectObject(dc, old);
+        }
+        EndPaint(h, &ps);
+        return 0;
+    }
+    if msg == WM_MOUSEACTIVATE { return MA_NOACTIVATE as LRESULT; }
+    DefWindowProcW(h,msg,wp,lp)
+}
 pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2]) -> u32 {
     let (ready, thread_id) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
@@ -217,6 +253,10 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
         wc.lpfnWndProc = Some(tray_proc);
         wc.hInstance = instance;
         wc.lpszClassName = class.as_ptr();
+        RegisterClassW(&wc);
+        let toast_class = wide("GalaxyClipsToastWindow");
+        wc.lpfnWndProc = Some(toast_proc);
+        wc.lpszClassName = toast_class.as_ptr();
         RegisterClassW(&wc);
         let h = CreateWindowExW(
             WS_EX_TOOLWINDOW,
@@ -284,25 +324,30 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
         let _ = ready.send(GetCurrentThreadId());
         let mut popup: HWND = nil();
         let mut popup_timer = 0usize;
+        let mut paint: Option<Box<ToastPaint>> = None;
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, nil(), 0, 0) > 0 {
             if msg.message == WM_APP + 56 {
                 if popup_timer != 0 { KillTimer(nil(), popup_timer); }
                 if !popup.is_null() { DestroyWindow(popup); }
                 let label = match msg.wParam {
-                    1 => "Galaxy Clips  |  Screenshot taken",
-                    2 => "Galaxy Clips  |  Saving clip...",
-                    3 => "Galaxy Clips  |  Capture failed",
-                    _ => "Galaxy Clips  |  Clip saved",
+                    1 => "Screenshot taken",
+                    2 => "Saving clip...",
+                    3 => "Capture failed",
+                    _ => "Clip saved",
                 };
+                if msg.wParam <= 1 { chime(msg.wParam == 1); }
+                let visuals = ctx.style().visuals.clone();
+                let rgb = |c: eframe::egui::Color32| c.r() as u32 | ((c.g() as u32)<<8) | ((c.b() as u32)<<16);
+                paint = Some(Box::new(ToastPaint { label: wide(label), background: rgb(visuals.window_fill), foreground: rgb(visuals.strong_text_color()), accent: rgb(visuals.selection.bg_fill) }));
                 popup = CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    wide("STATIC").as_ptr(), wide(label).as_ptr(),
-                    WS_POPUP | WS_BORDER | 0x00000001 | 0x00000200,
+                    toast_class.as_ptr(), wide(label).as_ptr(),
+                    WS_POPUP,
                     20, 20, 330, 64, nil(), nil(), instance, nil()
                 );
                 if !popup.is_null() {
-                    SendMessageW(popup, WM_SETFONT, windows_sys::Win32::Graphics::Gdi::GetStockObject(windows_sys::Win32::Graphics::Gdi::DEFAULT_GUI_FONT) as usize, 1);
+                    SetWindowLongPtrW(popup, GWLP_USERDATA, &**paint.as_ref().unwrap() as *const ToastPaint as isize);
                     SetWindowPos(popup, HWND_TOPMOST, 20, 20, 330, 64, SWP_NOACTIVATE | SWP_SHOWWINDOW);
                     windows_sys::Win32::Graphics::Gdi::UpdateWindow(popup);
                     popup_timer = SetTimer(nil(), 0, 3000, None);
