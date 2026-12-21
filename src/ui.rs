@@ -685,20 +685,34 @@ impl App {
         }
     }
     fn gallery(&mut self, ui: &mut eg::Ui) {
+        let mut select_all = false;
         ui.horizontal_wrapped(|ui| {
             ui.heading(TABS[self.tab]);
-            if ui.button("Open folder").clicked() {
-                let _ = Command::new("explorer.exe").arg(&self.cfg.root).spawn();
-            }
-        });
-        ui.horizontal(|ui| {
             ui.add(
                 eg::TextEdit::singleline(&mut self.filter)
-                    .hint_text(Text::new("Filter by game or filename").color(MUTED))
-                    .desired_width(230.),
+                    .hint_text(Text::new("Search clips").color(MUTED))
+                    .desired_width(165.),
             );
-            for (id, n) in ["Newest", "Largest", "Longest"].iter().enumerate() {
-                ui.selectable_value(&mut self.sort, id, *n);
+            if !self.filter.is_empty()
+                && ui.small_button("×").on_hover_text("Clear filter").clicked()
+            {
+                self.filter.clear()
+            }
+            let sorts = ["Newest", "Largest", "Longest"];
+            eg::ComboBox::from_id_salt("sort")
+                .width(90.)
+                .selected_text(sorts[self.sort])
+                .show_ui(ui, |ui| {
+                    for (id, n) in sorts.iter().enumerate() {
+                        ui.selectable_value(&mut self.sort, id, *n);
+                    }
+                });
+            select_all = ui
+                .button("Select all")
+                .on_hover_text("Ctrl-click or hold a thumbnail to select individual clips")
+                .clicked();
+            if ui.button("Open folder").clicked() {
+                let _ = Command::new("explorer.exe").arg(&self.cfg.root).spawn();
             }
         });
         let q = self.filter.to_lowercase();
@@ -727,11 +741,11 @@ impl App {
         }
         self.marked
             .retain(|m| list.iter().any(|x| m.path == x.path && m.date == x.date));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button("Select all").clicked() {
-                self.marked = list.clone()
-            }
-            if !self.marked.is_empty() {
+        if select_all {
+            self.marked = list.clone()
+        }
+        if !self.marked.is_empty() {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} selected", self.marked.len()));
                 if ui.button("Clear").clicked() {
                     self.marked.clear()
@@ -742,10 +756,8 @@ impl App {
                     self.batch = self.marked.clone();
                     self.sharing = self.batch.first().cloned()
                 }
-            } else {
-                ui.colored_label(MUTED, "Ctrl-click or hold to select multiple clips");
-            }
-        });
+            });
+        }
         if list.is_empty() {
             ui.add_space(50.);
             ui.vertical_centered(|ui| {
@@ -778,11 +790,11 @@ impl App {
             let caption = if i.tab == 3 {
                 "View".into()
             } else {
-                format!("▶   {}:{:02}", sec as u64 / 60, sec as u64 % 60)
+                format!("{}:{:02}", sec as u64 / 60, sec as u64 % 60)
             };
             let badge = eg::Rect::from_min_size(
-                rect.left_bottom() + eg::vec2(7., -30.),
-                eg::vec2(83., 24.),
+                rect.right_bottom() + eg::vec2(-77., -31.),
+                eg::vec2(69., 23.),
             );
             ui.painter()
                 .rect_filled(badge, 6, Color::from_black_alpha(210));
@@ -793,6 +805,20 @@ impl App {
                 eg::FontId::proportional(14.),
                 Color::WHITE,
             );
+            if click.hovered() && i.tab != 3 {
+                let p = ui.painter();
+                let c = rect.center();
+                p.circle_filled(c, 19., Color::from_black_alpha(175));
+                p.add(eg::Shape::convex_polygon(
+                    vec![
+                        c + eg::vec2(-5., -8.),
+                        c + eg::vec2(8., 0.),
+                        c + eg::vec2(-5., 8.),
+                    ],
+                    Color::WHITE,
+                    eg::Stroke::NONE,
+                ));
+            }
             let marked = self.marked.iter().position(|x| x.path == i.path);
             if marked.is_some() {
                 ui.painter()

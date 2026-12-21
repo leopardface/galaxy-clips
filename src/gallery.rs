@@ -43,75 +43,94 @@ pub fn preview(ui: &mut Ui) -> (eg::Rect, eg::Response) {
 }
 pub fn footer(ui: &mut Ui, game: &str, bytes: u64, photo: bool) -> Option<Action> {
     let mut action = None;
-    ui.horizontal(|ui| {
-        let size = if bytes >= 1_000_000_000 {
-            format!("{:.2} GB", bytes as f64 / 1e9)
-        } else {
-            format!("{:.1} MB", bytes as f64 / 1e6)
-        };
-        let color = Color32::from_rgb(192, 192, 202);
-        let size = ui
-            .painter()
-            .layout_no_wrap(size, eg::FontId::proportional(13.), color);
-        let available = (ui.available_width() - size.size().x - 12.).max(1.);
-        let label = eg::Label::new(
-            RichText::new(game)
-                .strong()
-                .size(15.)
-                .color(Color32::from_rgb(255, 112, 126)),
-        )
-        .truncate()
-        .sense(eg::Sense::click());
-        let name = ui
-            .add_sized([available, 22.], label)
-            .on_hover_text(game)
-            .on_hover_cursor(eg::CursorIcon::PointingHand);
-        if name.clicked() {
-            action = Some(Action::Filter)
-        }
-        ui.painter().galley(
-            eg::pos2(
-                ui.max_rect().right() - size.size().x,
-                name.rect.center().y - size.size().y / 2.,
-            ),
-            size,
-            color,
-        );
-    });
-    let buttons = [
-        (Action::Trim, "Trim"),
-        (Action::Locate, "Locate"),
-        (Action::Share, "Share"),
-        (Action::Remove, "Remove"),
-    ];
-    let buttons = &buttons[usize::from(photo)..];
-    ui.spacing_mut().item_spacing.x = 5.;
-    ui.spacing_mut().button_padding = eg::vec2(3., 4.);
-    let per_row = if ui.available_width() < buttons.len() as f32 * 67. - 5. {
-        2
+    let size = if bytes >= 1_000_000_000 {
+        format!("{:.2} GB", bytes as f64 / 1e9)
     } else {
-        buttons.len()
+        format!("{:.1} MB", bytes as f64 / 1e6)
     };
-    for row in buttons.chunks(per_row) {
-        ui.columns(row.len(), |cols| {
-            for (col, &(id, label)) in cols.iter_mut().zip(row) {
-                let color = if id == Action::Remove {
-                    Color32::from_rgb(255, 150, 158)
-                } else {
-                    Color32::from_gray(236)
-                };
-                let btn = eg::Button::new(RichText::new(label).size(13.).color(color))
-                    .corner_radius(6)
-                    .truncate();
-                if col.add_sized([col.available_width(), 29.], btn).clicked() {
-                    action = Some(id)
-                }
-            }
-        });
+    let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 36.), eg::Sense::hover());
+    let actions = if photo { 88. } else { 135. };
+    let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
+    let name = ui
+        .interact(title, ui.auto_id_with("filter"), eg::Sense::click())
+        .on_hover_cursor(eg::CursorIcon::PointingHand)
+        .on_hover_text(game);
+    let ink = if name.hovered() {
+        Color32::from_rgb(255, 103, 125)
+    } else {
+        Color32::from_gray(244)
+    };
+    let mut job = eg::text::LayoutJob::simple_singleline(
+        game.replace(['\n', '\r'], " "),
+        eg::FontId::proportional(15.),
+        ink,
+    );
+    job.wrap = eg::text::TextWrapping::truncate_at_width(title.width().max(1.));
+    let text = ui.fonts(|f| f.layout_job(job));
+    ui.painter().galley(title.min, text, ink);
+    ui.painter().text(
+        title.left_bottom(),
+        eg::Align2::LEFT_BOTTOM,
+        size,
+        eg::FontId::proportional(12.),
+        Color32::from_gray(172),
+    );
+    if name.clicked() {
+        action = Some(Action::Filter)
     }
+    let right = eg::Rect::from_min_max(eg::pos2(bar.right() - actions, bar.top()), bar.max);
+    ui.scope_builder(
+        eg::UiBuilder::new()
+            .max_rect(right)
+            .layout(eg::Layout::right_to_left(eg::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            ui.spacing_mut().button_padding = eg::vec2(5., 5.);
+            ui.menu_button(RichText::new("•••").size(13.), |ui| {
+                ui.set_min_width(150.);
+                if ui.button("Show in folder").clicked() {
+                    action = Some(Action::Locate);
+                    ui.close_menu()
+                }
+                ui.separator();
+                if ui
+                    .button(RichText::new("Remove…").color(Color32::from_rgb(255, 120, 140)))
+                    .clicked()
+                {
+                    action = Some(Action::Remove);
+                    ui.close_menu()
+                }
+            });
+            let share = eg::Button::new(
+                RichText::new("Share")
+                    .size(13.)
+                    .color(Color32::from_rgb(255, 139, 157)),
+            )
+            .fill(Color32::from_rgb(58, 28, 38))
+            .corner_radius(8);
+            if ui.add_sized([52., 28.], share).clicked() {
+                action = Some(Action::Share)
+            }
+            if !photo
+                && ui
+                    .add_sized(
+                        [40., 28.],
+                        eg::Button::new(
+                            RichText::new("Edit")
+                                .size(13.)
+                                .color(Color32::from_gray(220)),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Trim and edit")
+                    .clicked()
+            {
+                action = Some(Action::Trim)
+            }
+        },
+    );
     action
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,14 +179,14 @@ mod tests {
                     for shape in &output.shapes {
                         if let eg::Shape::Text(text) = &shape.shape {
                             let name = text.galley.job.text.as_str();
-                            if matches!(name, "Trim" | "Locate" | "Share" | "Remove") {
+                            if matches!(name, "Edit" | "Share" | "•••") {
                                 assert_eq!(text.galley.rows.len(), 1);
                                 assert!(!text.galley.elided, "truncated {name} at {screen}");
                                 seen.insert(name);
                             }
                         }
                     }
-                    assert_eq!(seen.len(), if photo { 3 } else { 4 });
+                    assert_eq!(seen.len(), if photo { 2 } else { 3 });
                 }
                 assert_eq!(cards.len(), count);
                 for (idx, (preview, below, card)) in cards.iter().enumerate() {
@@ -178,7 +197,7 @@ mod tests {
                         "screen={screen} {card:?} past {limit}"
                     );
                     assert!(
-                        (57.0..=77.0).contains(&(card.bottom() - preview.bottom())),
+                        (40.0..=48.0).contains(&(card.bottom() - preview.bottom())),
                         "screen={screen} {card:?} {preview:?}"
                     );
                     assert!((preview.width() - cards[0].0.width()).abs() < 1.5);

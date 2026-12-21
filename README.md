@@ -34,9 +34,11 @@ Galaxy Clips reads the original folder, game list, replay length, frame rate, nu
 
 ## Library and editor
 
-Click a card to play it. Ctrl-click or hold to select multiple items. Remove moves files into .Recovery in the library root. Restore by removing the numeric prefix and .bak suffix and moving the file back. Recovery files continue to use disk space. Click a screenshot, scroll to zoom, drag to pan and double-click to reset.
+Click a thumbnail to play. Click the game name to filter the library. Each card has Share and a three-dot menu with Show in folder and Remove. Video cards also have Edit. Ctrl-click or hold to select multiple items. Remove moves files into .Recovery in the library root. Restore by removing the numeric prefix and .bak suffix and moving the file back. Recovery files continue to use disk space. Click a screenshot, scroll to zoom, drag to pan and double-click to reset.
 
-Press Space to play or pause. Drag the white handles to trim and click the bar to seek. Preview uses a 960 × 540 frame at up to 30 fps and a separate FFplay audio process. The preview resolution does not set export resolution. Export options include cropping, rotation, speed, volume, caption placement, H.264, HEVC, AV1 and GIF. These effects are applied when saving. Save as copy keeps both files. Save checks the output duration and file metadata before moving the original to .Recovery. A locked source gets several retries. If those fail, both files are retained.
+Click the video or press Space to play or pause. Click or drag on the timeline to seek. Use the arrow keys to skip five seconds, M to mute and F for fullscreen. Esc exits fullscreen. Preview uses a 1280 × 720 frame at up to 30 fps and a separate FFplay audio process. The preview resolution does not set export resolution.
+
+Choose Edit on a card or Edit clip in the player. Drag the red handles on the filmstrip or use I and O to mark the start and end. Play selection previews the cut. Watch keeps the selected range. Reset trim restores the full clip. Export settings include cropping, rotation, speed, volume, caption placement, H.264, HEVC, AV1 and GIF. These effects are applied when saving. Save as copy keeps both files. Save checks the output duration and file metadata before moving the original to .Recovery. A locked source gets several retries. If those fail, both files are retained.
 
 ## Sharing
 
@@ -44,7 +46,7 @@ Set up Discord destinations under Share. The per-file cap is 20 MiB. For YouTube
 
 ## Beta limitations
 
-Live capture, device-specific NVENC support, global shortcuts, tray behaviour, audio synchronisation and account uploads need testing on Windows. NVIDIA HEVC and AV1 require compatible hardware. Display selection uses the default monitor. Replay is limited to 2 GB. Screenshot output is scaled to the canvas. Save alerts use Windows notifications. The original filmstrip, fast stream-copy cut, restart-persistent replacement queue and exact WPF overlay are not included. Add unknown game executables in Settings. Keep your media outside the installation directory.
+Live capture, device-specific NVENC support, global shortcuts, tray behaviour, audio synchronisation and account uploads need testing on Windows. NVIDIA HEVC and AV1 require compatible hardware. Display selection uses the default monitor. Replay is limited to 2 GB. Screenshot output is scaled to the canvas. Save alerts use Windows notifications. Fast stream-copy cut, restart-persistent replacement queue and the exact WPF overlay are not included. Add unknown game executables in Settings. Keep your media outside the installation directory.
 
 ## Rebuild
 

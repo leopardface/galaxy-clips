@@ -3,7 +3,7 @@ mod editor;
 #[cfg(any(windows, test))]
 mod gallery;
 mod legacy;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod player;
 mod update;
 #[cfg(windows)]
