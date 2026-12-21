@@ -1,5 +1,6 @@
 use super::*;
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Edit {
     pub crop: usize,
     pub rotation: usize,

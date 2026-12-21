@@ -149,6 +149,8 @@ struct App {
     export: Option<Receiver<Res<String>>>,
     remove: Option<Item>,
     properties: Option<(Item, String)>,
+    share_after_export: bool,
+    recording_key: Option<usize>,
     held_clip: Option<std::path::PathBuf>,
 
     tray: bool,
@@ -166,6 +168,14 @@ impl App {
         v.widgets.active.bg_fill = RED;
         v.widgets.hovered.bg_fill = Color::from_gray(65);
         ctx.set_visuals(v);
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            if let Ok(bytes) = fs::read(PathBuf::from(root).join("Fonts/segoeui.ttf")) {
+                let mut fonts = eg::FontDefinitions::default();
+                fonts.font_data.insert("Segoe UI".into(), eg::FontData::from_owned(bytes).into());
+                fonts.families.entry(eg::FontFamily::Proportional).or_default().insert(0, "Segoe UI".into());
+                ctx.set_fonts(fonts);
+            }
+        }
         ctx.style_mut(|s| {
             s.spacing.item_spacing = eg::vec2(10., 10.);
             s.spacing.button_padding = eg::vec2(13., 6.);
@@ -226,6 +236,8 @@ impl App {
             export: None,
             remove: None,
             properties: None,
+            share_after_export: false,
+            recording_key: None,
             held_clip: None,
 
             tray: true,
@@ -340,8 +352,11 @@ impl App {
                 self.yt = youtube::load()
             }
             self.export = None;
+            let saved = if self.share_after_export { r.as_ref().ok().and_then(|s| s.strip_prefix("Saved ")).map(PathBuf::from) } else { None };
+            self.share_after_export = false;
             self.status = r.unwrap_or_else(|e| e);
-            self.refresh()
+            self.refresh();
+            if let Some(path) = saved { if let Some(item) = self.items.iter().find(|i| i.path == path).cloned() { self.batch = vec![item.clone()]; self.sharing = Some(item); } }
         }
         if self.tick.elapsed() < Duration::from_secs(2) {
             return;
@@ -466,7 +481,7 @@ impl App {
         ui.colored_label(MUTED, "Personalise Galaxy Clips");
         ui.add_space(12.);
         ui.horizontal_wrapped(|ui| {
-            for (id, title) in ["General", "Capture", "Shortcuts", "Sharing", "Updates"].iter().enumerate() {
+            for (id, title) in ["General", "Capture", "Export", "Sharing", "Updates"].iter().enumerate() {
                 if button(ui, title, self.settings_page == id) { self.settings_page = id; }
             }
         });
@@ -504,6 +519,29 @@ impl App {
                 "Save notifications and sounds",
             );
         });
+
+        ui.separator();
+        ui.heading("Keyboard shortcuts");
+        for id in 0..2 {
+            ui.horizontal(|ui| {
+                ui.label(if id == 0 { "Save replay" } else { "Screenshot" });
+                if ui.button(if self.recording_key == Some(id) { "Press a key..." .into() } else { platform::shortcut(self.draft.shortcuts[id]) }).clicked() {
+                    self.recording_key = Some(id);
+                }
+            });
+        }
+        if let Some(id) = self.recording_key {
+            if ui.input(|i| i.key_pressed(eg::Key::Escape)) { self.recording_key = None; }
+            else if let Some((key, mods)) = ui.input(|i| i.events.iter().find_map(|event| {
+                if let eg::Event::Key { key, pressed: true, modifiers, .. } = event {
+                    let name = format!("{key:?}");
+                    let vk = if name.len() == 1 && name.as_bytes()[0].is_ascii_alphanumeric() { Some(name.as_bytes()[0] as u32) }
+                    else if let Some(n) = name.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n)) { Some(111+n) }
+                    else { name.strip_prefix("Num").and_then(|n| n.parse::<u32>().ok()).filter(|n| *n <= 9).map(|n| 48+n) };
+                    vk.map(|v| (v, (modifiers.alt as u32) | ((modifiers.ctrl as u32)<<1) | ((modifiers.shift as u32)<<2)))
+                } else { None }
+            })) { self.draft.shortcuts[id] = [key, mods]; self.recording_key = None; }
+        }
 
                     }
                     1 => {
@@ -546,12 +584,20 @@ impl App {
             d.root = root.into()
         }
         ui.checkbox(&mut d.auto, "Start replay when a recognised game opens");
-        ui.label("Custom games (process.exe=Display name, separated by commas)");
-        ui.add(
-            eg::TextEdit::singleline(&mut d.custom)
-                .desired_width(ui.available_width().min(650.))
-                .hint_text("vodka.exe=GTA VI, MyGame.exe=My Game"),
-        );
+        ui.heading("Custom games");
+        let mut games: Vec<(String,String)> = d.custom.split(',').filter_map(|s| s.split_once('=')).map(|(p,n)| (p.trim().into(),n.trim().into())).collect();
+        let mut remove = None;
+        for (id,(process,name)) in games.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(eg::TextEdit::singleline(process).desired_width(180.).hint_text("process.exe"));
+                ui.add(eg::TextEdit::singleline(name).desired_width(180.).hint_text("Game display name"));
+                if ui.small_button("Remove").clicked() { remove = Some(id); }
+            });
+        }
+        if let Some(id) = remove { games.remove(id); }
+        if ui.button("Add game").clicked() { games.push((String::new(),String::new())); }
+        d.custom = games.iter().map(|(p,n)| format!("{p}={n}")).collect::<Vec<_>>().join(",");
+        ui.separator();
         ui.horizontal(|ui| {
             ui.label("Source");
             ui.selectable_value(&mut d.display, false, "Game capture");
@@ -605,30 +651,50 @@ impl App {
 
                     }
                     2 => {
-        ui.heading("Shortcuts");
-        for (id, [k, m]) in self.draft.shortcuts.iter_mut().enumerate() {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(if id == 0 { "Save replay" } else { "Screenshot" });
-                eg::ComboBox::from_id_salt(("key", id))
-                    .selected_text(platform::key_name(*k))
-                    .width(78.)
-                    .show_ui(ui, |ui| {
-                        for v in (112..=135).chain(65..=90).chain(48..=57).chain(96..=105) {
-                            ui.selectable_value(k, v, platform::key_name(v));
-                        }
-                    });
-                for (flag, name) in [(2, "Ctrl"), (1, "Alt"), (4, "Shift"), (8, "Win")] {
-                    let mut on = *m & flag != 0;
-                    if ui.checkbox(&mut on, name).changed() {
-                        *m ^= flag;
-                    }
-                }
-            });
-        }
+        ui.heading("Export");
+        player::Player::export_options(ui, &mut self.draft.export_edit);
 
                     }
                     3 => {
         ui.heading("Sharing");
+                ui.collapsing("Manage Discord destinations", |ui| {
+                    for (id, title) in [
+                        "Destination name",
+                        "Webhook URL",
+                        "Discord user ID (optional)",
+                    ]
+                    .iter()
+                    .enumerate()
+                    {
+                        ui.add(
+                            eg::TextEdit::singleline(&mut self.hook[id])
+                                .hint_text(*title)
+                                .desired_width(ui.available_width())
+                                .password(id == 1),
+                        );
+                    }
+                    if button(ui, "Save destination", false) {
+                        match share::add(
+                            &mut self.destinations,
+                            &self.hook[0],
+                            self.hook[1].trim(),
+                            self.hook[2].trim(),
+                        ) {
+                            Ok(m) => {
+                                self.status = m;
+                                self.hook = Default::default()
+                            }
+                            Err(e) => self.status = e,
+                        }
+                    }
+                });
+
+        let mut remove = None;
+        for (id, dest) in self.destinations.iter().enumerate() {
+            ui.horizontal(|ui| { ui.label(&dest.name); if ui.small_button("Remove").clicked() { remove = Some(id); } });
+        }
+        if let Some(id) = remove { self.destinations.remove(id); self.status = share::save(&self.destinations).unwrap_or_else(|e| e); }
+
         ui.collapsing("YouTube account", |ui| {
             if self.yt.refresh_token.is_empty() {
                 ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
@@ -709,7 +775,7 @@ impl App {
             if live {
                 ui.strong(&self.engine.as_ref().unwrap().name);
             }
-            ui.label(Text::new("ⓘ").size(19.).color(MUTED)).on_hover_text(format!(
+            ui.label(Text::new("Info").size(19.).color(MUTED)).on_hover_text(format!(
                 "Recording quality\n{} × {} • {} fps\nReplay: {} seconds\nAudio: {}\nBitrate: {} kbps",
                 self.cfg.size[0], self.cfg.size[1], self.cfg.fps, self.cfg.seconds, self.cfg.audio, self.cfg.bitrate
             ));
@@ -782,7 +848,9 @@ impl App {
         if self.player.fullscreen {
             ui.ctx().send_viewport_cmd(View::Fullscreen(false))
         }
-        if let player::Action::Save(replace) = choice {
+        if matches!(choice, player::Action::Save(_) | player::Action::SaveShare) {
+            let replace = true;
+            self.share_after_export = matches!(choice, player::Action::SaveShare);
             let file = self.player.item.clone().unwrap();
             let [a, b] = self.player.range;
             let edit = self.player.edit.clone();
@@ -949,13 +1017,13 @@ impl App {
                         self.marked.push(i.clone())
                     }
                 } else {
-                    self.player.open(ui.ctx(), i.clone(), sec, i.tab == 3)
+                    self.player.open(ui.ctx(), i.clone(), sec, i.tab == 3); self.player.edit = self.cfg.export_edit.clone()
                 }
             }
             use gallery::Action;
             match gallery::footer(ui, &i.game, &clip_timestamp(i.date), i.tab == 3) {
                 Some(Action::Filter) => self.filter = i.game.clone(),
-                Some(Action::Trim) => self.player.open(ui.ctx(), i.clone(), sec, false),
+                Some(Action::Trim) => { self.player.open(ui.ctx(), i.clone(), sec, false); self.player.edit = self.cfg.export_edit.clone(); },
                 Some(Action::Locate) => {
                     let _ = Command::new("explorer.exe")
                         .arg("/select,")
@@ -980,7 +1048,7 @@ impl App {
     }
     fn dialogs(&mut self, ctx: &eg::Context) {
         if let Some(i) = self.sharing.clone() {
-            eg::Window::new("Share media").collapsible(false).default_width(460.).resizable(true).show(ctx, |ui| {
+            eg::SidePanel::right("share-media").default_width(360.).resizable(true).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = eg::vec2(10., 9.);
                 ui.heading("Share your highlights");
                 ui.colored_label(MUTED, "Choose a destination or share the original file.");
@@ -1003,7 +1071,7 @@ impl App {
                 ui.separator();
                 ui.label(Text::new("Discord").size(19.).strong().color(Color::from_rgb(139, 151, 255)));
                 ui.colored_label(MUTED, "Send to your saved channels • 20 MB per file");
-                if self.destinations.is_empty() { ui.weak("No destinations yet. Add a webhook below."); }
+                if self.destinations.is_empty() { ui.weak("No destinations yet. Add a webhook in Settings → Sharing."); }
                 if self.batch.iter().any(|x| x.bytes > 20 * 1024 * 1024) {
                     ui.label("Trim to 20 MB or less for Discord.");
                 }
@@ -1049,37 +1117,6 @@ impl App {
                     self.status = share::save(&self.destinations).unwrap_or_else(|e| e);
                     self.hook[0].clear();
                 }
-                ui.collapsing("Manage Discord destinations", |ui| {
-                    for (id, title) in [
-                        "Destination name",
-                        "Webhook URL",
-                        "Discord user ID (optional)",
-                    ]
-                    .iter()
-                    .enumerate()
-                    {
-                        ui.add(
-                            eg::TextEdit::singleline(&mut self.hook[id])
-                                .hint_text(*title)
-                                .desired_width(ui.available_width())
-                                .password(id == 1),
-                        );
-                    }
-                    if button(ui, "Save destination", false) {
-                        match share::add(
-                            &mut self.destinations,
-                            &self.hook[0],
-                            self.hook[1].trim(),
-                            self.hook[2].trim(),
-                        ) {
-                            Ok(m) => {
-                                self.status = m;
-                                self.hook = Default::default()
-                            }
-                            Err(e) => self.status = e,
-                        }
-                    }
-                });
                 ui.separator();
                 ui.label(Text::new("YouTube").size(19.).strong().color(Color::LIGHT_RED));
                 ui.colored_label(MUTED, "Upload videos with your preferred visibility.");
@@ -1135,13 +1172,19 @@ impl App {
         }
         if let Some((i, details)) = self.properties.clone() {
             let mut open = true;
-            eg::Window::new("Clip properties").open(&mut open).default_width(420.).show(ctx, |ui| {
+            eg::SidePanel::right("clip-properties").default_width(320.).show(ctx, |ui| {
+                if ui.button("Close properties").clicked() { open = false; }
                 ui.heading(&i.game);
                 ui.label(format!("File timestamp: {}", clip_timestamp(i.date)));
                 ui.label(format!("Size: {:.2} MB", i.bytes as f64 / 1e6));
                 ui.label(i.path.to_string_lossy());
                 ui.separator();
-                eg::ScrollArea::vertical().max_height(320.).show(ui, |ui| { ui.monospace(details); });
+                eg::ScrollArea::vertical().max_height(320.).show(ui, |ui| { for line in details.lines() {
+                    if let Some((key,value)) = line.split_once('=') {
+                        let label = match key { "codec_name"=>"Codec", "codec_type"=>"Stream", "width"=>"Width", "height"=>"Height", "avg_frame_rate"=>"Frame rate", "sample_rate"=>"Sample rate", "channels"=>"Channels", "format_name"=>"Format", "duration"=>"Duration (s)", "bit_rate"=>"Bitrate (bps)", _=>key };
+                        ui.horizontal_wrapped(|ui| { ui.colored_label(MUTED,label); ui.label(value); });
+                    }
+                } });
             });
             if !open { self.properties = None; }
         }
@@ -1270,7 +1313,7 @@ impl eframe::App for App {
                         }
                         ui.add_space((ui.available_height() - if self.updater.available() { 215. } else { 185. }).max(0.));
                         ui.separator();
-                        if ui.add_sized([ui.available_width(), 36.], eg::Button::new("⚙  Settings").fill(if self.settings { RED } else { Color::TRANSPARENT }).corner_radius(8)).clicked() {
+                        if ui.add_sized([ui.available_width(), 36.], eg::Button::new("Settings").fill(if self.settings { RED } else { Color::TRANSPARENT }).corner_radius(8)).clicked() {
                             self.draft = self.cfg.clone();
                             self.settings = true
                         }
@@ -1282,11 +1325,6 @@ impl eframe::App for App {
                                 .size(18.)
                                 .color(Color::LIGHT_RED),
                         );
-                        ui.label(if self.live() {
-                            "●  OBS Rust active"
-                        } else {
-                            "○  OBS Rust idle"
-                        });
                         if self.updater.available() && ui.button(Text::new("↓ Update available").strong().color(Color::LIGHT_RED)).clicked() {
                             self.draft = self.cfg.clone();
                             self.settings = true;
@@ -1303,6 +1341,7 @@ impl eframe::App for App {
                     ui.colored_label(Color::LIGHT_RED, &self.warning);
                 }
             });
+        self.dialogs(ctx);
         eg::CentralPanel::default()
             .frame(eg::Frame::new().fill(DARK).inner_margin(20))
             .show(ctx, |ui| {
@@ -1320,7 +1359,7 @@ impl eframe::App for App {
                     self.gallery(ui)
                 }
             });
-        self.dialogs(ctx);
+
 
     }
 }

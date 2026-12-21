@@ -109,6 +109,7 @@ impl Drop for Player {
 pub enum Action {
     Close,
     Save(bool),
+    SaveShare,
     None,
 }
 impl Player {
@@ -552,18 +553,7 @@ impl Player {
                             self.zoom * 100.
                         ));
                     } else {
-                        if edit {
-                            if ui.button("Export settings").clicked() {
-                                self.options = !self.options
-                            }
-                        }
-                        if ui
-                            .button(if edit { "Watch" } else { "Edit clip" })
-                            .clicked()
-                        {
-                            self.editing = !self.editing;
-                            self.options = false
-                        }
+
                     }
                 });
             });
@@ -748,14 +738,14 @@ impl Player {
                                 .add_enabled(
                                     !busy && self.length >= 0.1,
                                     eg::Button::new(
-                                        eg::RichText::new("Save as copy").color(Color::WHITE),
+                                        eg::RichText::new("Save & Share").color(Color::WHITE),
                                     )
                                     .fill(Color::from_gray(55))
                                     .corner_radius(7),
                                 )
                                 .clicked()
                             {
-                                action = Action::Save(false)
+                                action = Action::SaveShare
                             }
                             if ui
                                 .add_enabled(!busy && self.length >= 0.1, eg::Button::new("Save").fill(ACCENT))
@@ -769,19 +759,9 @@ impl Player {
                     });
                 }
             });
-        if self.options && edit {
-            self.export_options(&ctx)
-        }
         action
     }
-    fn export_options(&mut self, ctx: &eg::Context) {
-        let e = &mut self.edit;
-        eg::Window::new("Export settings")
-            .open(&mut self.options)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(305.)
-            .show(ctx, |ui| {
+    pub fn export_options(ui: &mut eg::Ui, e: &mut editor::Edit) {
                 ui.label("Changes apply to the saved file.");
                 ui.separator();
                 for (name, v, values) in [
@@ -825,7 +805,6 @@ impl Player {
                 if ui.button("Reset effects").clicked() {
                     *e = editor::Edit::default()
                 }
-            });
     }
 }
 

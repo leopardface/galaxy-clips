@@ -186,7 +186,7 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
             0,
             0,
             0,
-            HWND_MESSAGE,
+            nil(),
             nil(),
             nil(),
             nil(),
@@ -305,6 +305,7 @@ pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2
                             h,
                             nil(),
                         );
+                        PostMessageW(h, WM_NULL, 0, 0);
                         DestroyMenu(menu);
                         if id == 1 {
                             send(Event::Show)
