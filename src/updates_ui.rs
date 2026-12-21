@@ -80,9 +80,10 @@ impl Updater {
         }
         false
     }
-    pub fn show(&mut self, ctx: &eg::Context, busy: bool) {
+    pub fn show(&mut self, ctx: &eg::Context, busy: bool) -> bool {
+        let mut requested = false;
         if !self.open {
-            return;
+            return false;
         }
         eg::Window::new("Galaxy Clips updates")
             .collapsible(false)
@@ -120,9 +121,9 @@ impl Updater {
                         ui.label(&r.notes);
                     });
                     if busy {
-                        ui.label("Stop replay and finish transfers before updating.");
+                        ui.label("Finish recording, saving clips and transfers before updating.");
                     } else {
-                        ui.label("Galaxy Clips will close and reopen after setup.");
+                        ui.label("Replay will stop automatically. Galaxy Clips will close and reopen after setup.");
                     }
                     if ui
                         .add_enabled(
@@ -131,18 +132,24 @@ impl Updater {
                         )
                         .clicked()
                     {
-                        let (tx, rx) = mpsc::channel();
-                        self.task = Some(rx);
-                        self.installing = true;
-                        self.message = "Downloading and verifying the installer…".into();
-                        std::thread::spawn(move || {
-                            let _ = tx.send(update::install(r).map(|_| ResultMessage::Installed));
-                        });
+                        requested = true;
                     }
                 }
                 if !self.installing && ui.button("Close").clicked() {
                     self.open = false
                 }
             });
+        requested
+    }
+    pub fn download(&mut self) {
+        if self.task.is_some() { return; }
+        let Some(r) = self.found.clone() else { return; };
+        let (tx, rx) = mpsc::channel();
+        self.task = Some(rx);
+        self.installing = true;
+        self.message = "Downloading and verifying the installer…".into();
+        std::thread::spawn(move || {
+            let _ = tx.send(update::install(r).map(|_| ResultMessage::Installed));
+        });
     }
 }

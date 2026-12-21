@@ -23,6 +23,43 @@ fn button(ui: &mut eg::Ui, label: &str, active: bool) -> bool {
     )
     .clicked()
 }
+fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
+    let p = ui.painter();
+    let c = eg::pos2(rect.left() + 13., rect.center().y);
+    let stroke = eg::Stroke::new(1.5, color);
+    let at = |x: f32, y: f32| c + eg::vec2(x, y);
+    let line = |a, b| p.line_segment([a, b], stroke);
+    match id {
+        1 => {
+            p.circle_stroke(at(-4., 4.), 3., stroke);
+            p.circle_stroke(at(4., 4.), 3., stroke);
+            line(at(-2., 2.), at(6., -7.));
+            line(at(2., 2.), at(-6., -7.));
+        }
+        2 => {
+            p.rect_stroke(eg::Rect::from_center_size(at(-2., 0.), eg::vec2(11., 10.)), 2., stroke, eg::StrokeKind::Inside);
+            line(at(4., -2.), at(8., -5.));
+            line(at(8., -5.), at(8., 5.));
+            line(at(8., 5.), at(4., 2.));
+        }
+        _ => {
+            p.rect_stroke(eg::Rect::from_center_size(c, eg::vec2(16., 14.)), 2., stroke, eg::StrokeKind::Inside);
+            if id == 3 {
+                p.circle_filled(at(4., -3.), 1.5, color);
+                line(at(-6., 4.), at(-2., -1.));
+                line(at(-2., -1.), at(2., 4.));
+                line(at(2., 4.), at(5., 1.));
+            } else {
+                for x in [-5., 5.] {
+                    for y in [-4., 0., 4.] { p.circle_filled(at(x, y), 1., color); }
+                }
+                line(at(-2., -3.), at(3., 0.));
+                line(at(3., 0.), at(-2., 3.));
+                line(at(-2., 3.), at(-2., -3.));
+            }
+        }
+    }
+}
 struct Thumb {
     path: PathBuf,
     seconds: f64,
@@ -397,9 +434,17 @@ impl App {
         Ok("Settings saved".into())
     }
     fn preferences(&mut self, ui: &mut eg::Ui) {
-        if button(ui, "GitHub updates", false) {
+        ui.heading(Text::new("Settings").size(26.).strong());
+        ui.colored_label(MUTED, "Manage recording, shortcuts and application preferences.");
+        ui.add_space(12.);
+        ui.heading("Updates");
+        ui.label(format!("Installed version: v{}", update::VERSION));
+        if button(ui, "Check for updates", false) {
             self.updater.start()
         }
+        ui.add_space(12.);
+        ui.separator();
+        ui.heading("General");
         if button(ui, "Import v2.13 settings", false) {
             if let Some(old) = legacy_config() {
                 let startup = self.draft.startup;
@@ -418,17 +463,20 @@ impl App {
                 "Save notifications and sounds",
             );
         });
+        ui.add_space(12.);
+        ui.separator();
+        ui.heading("Sharing");
         ui.collapsing("YouTube account", |ui| {
             if self.yt.refresh_token.is_empty() {
                 ui.label("Google Desktop OAuth profile with YouTube Data API v3 enabled");
                 ui.add(
                     eg::TextEdit::singleline(&mut self.yt.client_id)
-                        .desired_width(510.)
+                        .desired_width(ui.available_width().min(510.))
                         .hint_text("Desktop client ID"),
                 );
                 ui.add(
                     eg::TextEdit::singleline(&mut self.yt.client_secret)
-                        .desired_width(510.)
+                        .desired_width(ui.available_width().min(510.))
                         .password(true)
                         .hint_text("Desktop client secret"),
                 );
@@ -459,6 +507,8 @@ impl App {
                 }
             }
         });
+        ui.add_space(12.);
+        ui.separator();
         ui.heading("Shortcuts");
         for (id, [k, m]) in self.draft.shortcuts.iter_mut().enumerate() {
             ui.horizontal_wrapped(|ui| {
@@ -479,12 +529,14 @@ impl App {
                 }
             });
         }
+        ui.add_space(12.);
+        ui.separator();
         ui.heading("Capture settings");
         let d = &mut self.draft;
         ui.label("Library folder");
         let mut root = d.root.to_string_lossy().into_owned();
         if ui
-            .add(eg::TextEdit::singleline(&mut root).desired_width(650.))
+            .add(eg::TextEdit::singleline(&mut root).desired_width(ui.available_width().min(650.)))
             .changed()
         {
             d.root = root.into()
@@ -493,7 +545,7 @@ impl App {
         ui.label("Additional game executables, separated by commas");
         ui.add(
             eg::TextEdit::singleline(&mut d.custom)
-                .desired_width(650.)
+                .desired_width(ui.available_width().min(650.))
                 .hint_text("MyGame.exe, AnotherGame.exe"),
         );
         ui.horizontal(|ui| {
@@ -511,7 +563,7 @@ impl App {
                 ui.selectable_value(&mut d.audio, v.into(), v);
             }
         });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label("Encoder");
             for (id, title) in [
                 ("obs_x264", "CPU • x264"),
@@ -523,7 +575,7 @@ impl App {
             }
         });
         for (tag, field) in [("Canvas", &mut d.canvas), ("Output", &mut d.size)] {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(tag);
                 for (w, h) in [(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160)] {
                     ui.selectable_value(field, [w, h], format!("{w} × {h}"));
@@ -546,6 +598,8 @@ impl App {
             MUTED,
             "Replay memory limit 2 GB. A high bitrate may shorten long replays.",
         );
+        ui.add_space(16.);
+        ui.separator();
         if button(ui, "Apply settings", true) {
             self.status = self.save_settings().unwrap_or_else(|e| e)
         }
@@ -1057,7 +1111,7 @@ impl eframe::App for App {
             if ctx.input(|i| i.viewport().close_requested()) {
                 ctx.send_viewport_cmd(View::CancelClose)
             }
-            self.updater.show(ctx, false);
+            let _ = self.updater.show(ctx, false);
             return;
         }
         self.poll(ctx);
@@ -1097,11 +1151,11 @@ impl eframe::App for App {
                             } else {
                                 Color::TRANSPARENT
                             };
-                            if ui
+                            let response = ui
                                 .add_sized(
                                     [ui.available_width(), 35.],
                                     eg::Button::new(
-                                        Text::new(format!("{title}    {count}")).color(if active {
+                                        Text::new(format!("     {title}    {count}")).color(if active {
                                             Color::LIGHT_RED
                                         } else {
                                             Color::WHITE
@@ -1109,9 +1163,9 @@ impl eframe::App for App {
                                     )
                                     .fill(fill)
                                     .corner_radius(8),
-                                )
-                                .clicked()
-                            {
+                                );
+                            library_icon(ui, response.rect, id, if active { Color::LIGHT_RED } else { MUTED });
+                            if response.clicked() {
                                 self.tab = id;
                                 self.settings = false;
                             }
@@ -1120,9 +1174,6 @@ impl eframe::App for App {
                         if button(ui, "Settings", self.settings) {
                             self.draft = self.cfg.clone();
                             self.settings = true
-                        }
-                        if button(ui, "Check for updates", false) {
-                            self.updater.start()
                         }
                         ui.add_space((ui.available_height() - 225.).max(0.).min(300.));
                         ui.colored_label(MUTED, "REPLAY HOTKEY");
@@ -1173,10 +1224,12 @@ impl eframe::App for App {
                 }
             });
         self.dialogs(ctx);
-        self.updater.show(
-            ctx,
-            self.live() || self.export.is_some() || self.pending.is_some(),
-        )
+        if self.updater.show(ctx, self.session() || self.export.is_some() || self.pending.is_some()) {
+            self.paused = true;
+            self.stop();
+            self.engine = None;
+            self.updater.download();
+        }
     }
 }
 pub fn run() -> eframe::Result {
