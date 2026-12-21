@@ -931,18 +931,18 @@ impl App {
             self.art.hero(ui,&name,gallery::hero_rect(rect,panel.min));
             ui.set_clip_rect(clip);
         }
-        let icon=eg::Rect::from_center_size(rect.left_center()+eg::vec2(40.,0.),eg::Vec2::splat(44.));
+        let icon=eg::Rect::from_min_size(rect.left_bottom()+eg::vec2(16.,-60.),eg::Vec2::splat(44.));
         ui.painter().rect_filled(icon,7.,ui.visuals().window_fill);
         if let Some(tex)=self.art.texture(&name,art::ICON) {
             art::paint(ui,tex,icon);
         } else {
             ui.painter().text(icon.center(),eg::Align2::CENTER_CENTER,name.chars().take(2).collect::<String>().to_uppercase(),eg::FontId::proportional(17.),ui.visuals().strong_text_color());
         }
-        let origin=rect.left_center()+eg::vec2(76.,-28.);
+        let origin=rect.left_bottom()+eg::vec2(72.,-64.);
         gallery::outlined(ui,origin,&name,24.,rect.width()-94.);
         let status=if ready { "CAPTURING  •  Replay active" } else { state };
-        ui.painter().circle_filled(origin+eg::vec2(5.,43.),4.,ui.visuals().selection.bg_fill);
-        gallery::outlined(ui,origin+eg::vec2(16.,33.),status,15.,rect.width()-110.);
+        ui.painter().circle_filled(origin+eg::vec2(5.,39.),4.,ui.visuals().selection.bg_fill);
+        gallery::outlined(ui,origin+eg::vec2(16.,29.),status,15.,rect.width()-110.);
         ui.allocate_exact_size(rect.size(),eg::Sense::hover());
     }
 
