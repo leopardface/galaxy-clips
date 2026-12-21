@@ -1,0 +1,50 @@
+name: Publish Galaxy Clips
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: cargo test --locked
+  release:
+    needs: test
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    env:
+      GALAXY_REPO: ${{ github.repository }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Assign build number and install NSIS
+        shell: pwsh
+        run: |
+          $sequence = [long]$env:GITHUB_RUN_NUMBER + 2
+          "GALAXY_VERSION=3.0.0-beta.$sequence" >> $env:GITHUB_ENV
+          if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+      - name: Build Windows x64 setup
+        shell: cmd
+        run: call BUILD.cmd
+      - name: Publish installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v$env:GALAXY_VERSION"
+          $asset = "GalaxyClips-Rust-Setup.exe"
+          $hash = (Get-FileHash $asset -Algorithm SHA256).Hash.ToLowerInvariant()
+          gh release create $tag $asset --repo $env:GALAXY_REPO --target $env:GITHUB_SHA --generate-notes --prerelease --title "Galaxy Clips $tag"
+          if ($LASTEXITCODE) { throw 'Release publication failed' }
+          $digest = gh api "repos/$env:GALAXY_REPO/releases/tags/$tag" --jq '.assets[] | select(.name=="GalaxyClips-Rust-Setup.exe") | .digest'
+          if ($digest -ne "sha256:$hash") { throw 'Published installer checksum did not match' }
+          "Verified [$tag](https://github.com/$env:GALAXY_REPO/releases/tag/$tag)" >> $env:GITHUB_STEP_SUMMARY
