@@ -31,10 +31,10 @@ jobs:
         run: |
           $sequence = [long]$env:GITHUB_RUN_NUMBER - 24
           $commit = git log -1 --format=%s
-          if ($commit -eq 'Release Galaxy Clips 3.0.2' -or $commit -eq 'Fix stable release 3.0.2 publication' -or $commit -eq 'Retry stable 3.0.2 with explicit release commands') {
-            "GALAXY_VERSION=3.0.2" >> $env:GITHUB_ENV
+          if ($commit -eq 'Release Galaxy Clips 3.0.3') {
+            "GALAXY_VERSION=3.0.3" >> $env:GITHUB_ENV
           } else {
-            "GALAXY_VERSION=3.0.3-beta.$sequence" >> $env:GITHUB_ENV
+            "GALAXY_VERSION=3.0.4-beta.$sequence" >> $env:GITHUB_ENV
           }
           if (!(Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
       - name: Build Windows x64 setup

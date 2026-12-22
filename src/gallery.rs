@@ -124,7 +124,7 @@ pub fn outlined(ui:&Ui, pos:eg::Pos2, text:&str, size:f32, width:f32) {
     p.galley_with_override_text_color(pos,galley,ink);
 }
 
-pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>) -> Option<Action> {
+pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Option<&eg::TextureHandle>, icon: Option<&eg::TextureHandle>) -> Option<Action> {
     let mut action = None;
     let (bar, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 50.), eg::Sense::hover());
     let actions = if photo { 88. } else { 135. };
@@ -133,7 +133,20 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
         banner_mesh(ui,strip,tex,false);
         bottom_scrim(ui,strip);
     }
-    let title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
+    let mut title = eg::Rect::from_min_max(bar.min, eg::pos2(bar.right() - actions - 6., bar.bottom()));
+    let side = (title.width() - 110.).clamp(22., 36.);
+    let badge = eg::Rect::from_center_size(
+        bar.left_center() + eg::vec2(side / 2., 0.), eg::Vec2::splat(side),
+    );
+    ui.painter().rect_filled(badge, 6, ui.visuals().window_fill);
+    if let Some(tex) = icon {
+        eg::Image::new(tex).corner_radius(6).paint_at(ui, badge);
+    } else {
+        let initials = game.chars().take(2).collect::<String>().to_uppercase();
+        ui.painter().with_clip_rect(badge).text(badge.center(), eg::Align2::CENTER_CENTER,
+            initials, eg::FontId::proportional(side * 0.4), ui.visuals().strong_text_color());
+    }
+    title.min.x = badge.right() + 6.;
     ui.interact(title, ui.auto_id_with("game-label"), eg::Sense::hover()).on_hover_text(game);
     let ink = if banner.is_some() {
         Color32::WHITE
@@ -148,7 +161,7 @@ pub fn footer(ui: &mut Ui, game: &str, timestamp: &str, photo: bool, banner: Opt
     job.wrap = eg::text::TextWrapping::truncate_at_width(title.width().max(1.));
     let text = ui.fonts(|f| f.layout_job(job));
     ui.painter().galley(title.min, text, ink);
-    ui.painter().text(
+    ui.painter().with_clip_rect(title).text(
         title.left_bottom(),
         eg::Align2::LEFT_BOTTOM,
         timestamp,
@@ -289,7 +302,7 @@ mod tests {
                                 let (rect, _) = preview(ui);
                                 let below = ui.next_widget_position().y;
                                 let game = "A deliberately long game title for the highlight library that cannot fit";
-                                footer(ui, game, "22 Dec 2026 01:42\n2139.22 MB", photo, Some(&banner));
+                                footer(ui, game, "22 Dec 2026 01:42\n2139.22 MB", photo, Some(&banner), if photo { None } else { Some(&banner) });
                                 cards.push((rect, below, ui.min_rect()));
                             });
                         });

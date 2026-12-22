@@ -171,6 +171,7 @@ pub fn rebind(tid: u32, keys: [[u32; 2]; 2]) -> Res<()> {
     Ok(())
 }
 struct TrayContext {
+    ui_thread: u32,
     tx: Sender<Event>,
     ctx: eframe::egui::Context,
 }
@@ -180,8 +181,19 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
         if state.is_null() { return 0; }
         let state = &*state;
         let send = |event| { let _ = state.tx.send(event); state.ctx.request_repaint(); };
+        let open = || {
+            // A hidden viewport may not repaint to process Event::Show on its own.
+            let title = format!("Galaxy Clips {}", update::label(update::VERSION));
+            let window = FindWindowW(nil(), wide(&title).as_ptr());
+            if !window.is_null() && GetWindowThreadProcessId(window, nil()) == state.ui_thread {
+                let mode = if IsIconic(window) != 0 { SW_RESTORE } else { SW_SHOW };
+                ShowWindowAsync(window, mode);
+                SetForegroundWindow(window);
+            }
+            send(Event::Show);
+        };
         match (lp as u32) & 0xffff {
-            WM_LBUTTONDBLCLK => send(Event::Show),
+            WM_LBUTTONUP => open(),
             WM_RBUTTONUP | WM_CONTEXTMENU => {
                 let menu = CreatePopupMenu();
                 if !menu.is_null() {
@@ -193,7 +205,7 @@ unsafe extern "system" fn tray_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
                     let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, nil());
                     PostMessageW(h, WM_NULL, 0, 0);
                     DestroyMenu(menu);
-                    if id == 1 { send(Event::Show); }
+                    if id == 1 { open(); }
                     if id == 2 { send(Event::Exit); PostQuitMessage(0); }
                 }
             }
@@ -292,13 +304,14 @@ unsafe extern "system" fn toast_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     DefWindowProcW(h,msg,wp,lp)
 }
 pub fn keys(tx: Sender<Event>, ctx: eframe::egui::Context, initial: [[u32; 2]; 2]) -> u32 {
+    let ui_thread = unsafe { GetCurrentThreadId() };
     let (ready, thread_id) = std::sync::mpsc::channel();
     std::thread::spawn(move || unsafe {
         let send = |e| {
             let _ = tx.send(e);
             ctx.request_repaint();
         };
-        let state = Box::new(TrayContext { tx: tx.clone(), ctx: ctx.clone() });
+        let state = Box::new(TrayContext { ui_thread, tx: tx.clone(), ctx: ctx.clone() });
         let class = wide("GalaxyClipsTrayWindow");
         let instance = windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(nil());
         let mut wc: WNDCLASSW = zeroed();

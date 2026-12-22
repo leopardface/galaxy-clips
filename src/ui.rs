@@ -144,39 +144,26 @@ fn library_icon(ui: &eg::Ui, rect: eg::Rect, id: usize, color: Color) {
     }
 }
 mod art;
+struct Preview {
+    stamp: (SystemTime, u64),
+    seconds: f64,
+    texture: Option<eg::TextureHandle>,
+    loading: bool,
+}
 struct Thumb {
+    stamp: (SystemTime, u64),
     path: PathBuf,
     seconds: f64,
     image: Option<eg::ColorImage>,
 }
 fn thumbnail(i: Item) -> Thumb {
-    let seconds = if i.tab == 3 { 0. } else { duration(&i.path) };
-    let img = if i.tab == 3 {
-        image::open(&i.path).ok()
-    } else {
-        command("ffmpeg")
-            .args(["-v", "error", "-ss", &(seconds / 2.).to_string(), "-i"])
-            .arg(&i.path)
-            .args([
-                "-frames:v",
-                "1",
-                "-vf",
-                "scale=384:-2",
-                "-f",
-                "image2pipe",
-                "-c:v",
-                "mjpeg",
-                "-",
-            ])
-            .output()
-            .ok()
-            .and_then(|r| image::load_from_memory(&r.stdout).ok())
-    };
+    let (seconds, img) = thumbnails::load(&i);
     Thumb {
         path: i.path,
+        stamp: (i.date, i.bytes),
         seconds,
         image: img.map(|im| {
-            let b = im.thumbnail(384, 216).to_rgba8();
+            let b = im.to_rgba8();
             eg::ColorImage::from_rgba_unmultiplied([b.width() as usize, b.height() as usize], &b)
         }),
     }
@@ -218,7 +205,7 @@ struct App {
     settings_page: usize,
     jobs: Sender<Item>,
     thumbs: Receiver<Thumb>,
-    cache: HashMap<PathBuf, (f64, Option<eg::TextureHandle>)>,
+    cache: HashMap<PathBuf, Preview>,
     player: player::Player,
     marked: Vec<Item>,
     reassign: Option<(Vec<Item>,String)>,
@@ -349,8 +336,10 @@ impl App {
     fn refresh(&mut self) {
         self.items = scan(self.library_root());
         self.game_names = self.library_games();
-        self.cache
-            .retain(|k, v| v.1.is_some() && self.items.iter().any(|i| i.path == *k));
+        let current: HashMap<_, _> = self.items.iter()
+            .map(|i| (i.path.as_path(), (i.date, i.bytes))).collect();
+        self.cache.retain(|path, v| (v.loading || v.texture.is_some())
+            && current.get(path.as_path()) == Some(&v.stamp));
     }
     fn live(&self) -> bool {
         self.engine.as_ref().is_some_and(Engine::running)
@@ -451,10 +440,13 @@ impl App {
         }
         self.art.poll(ctx);
         while let Ok(t) = self.thumbs.try_recv() {
-            let tex = t
+            let Some(entry) = self.cache.get_mut(&t.path) else { continue };
+            if entry.stamp != t.stamp { continue; }
+            entry.loading = false;
+            entry.seconds = t.seconds;
+            entry.texture = t
                 .image
                 .map(|im| ctx.load_texture(t.path.to_string_lossy(), im, Default::default()));
-            self.cache.insert(t.path, (t.seconds, tex));
         }
         if let Some(Ok(r)) = self.export.as_ref().map(|rx| rx.try_recv()) {
             if self.connecting {
@@ -1142,7 +1134,7 @@ impl App {
         }
         if self.sort == 2 {
             list.sort_by_key(|i| {
-                std::cmp::Reverse(self.cache.get(&i.path).map(|v| (v.0 * 1000.) as u64))
+                std::cmp::Reverse(self.cache.get(&i.path).map(|v| (v.seconds * 1000.) as u64))
             })
         }
         self.marked
@@ -1183,13 +1175,16 @@ impl App {
         }
         for i in &list {
             if !self.cache.contains_key(&i.path) {
-                self.cache.insert(i.path.clone(), (0., None));
+                self.cache.insert(i.path.clone(), Preview {
+                    stamp: (i.date, i.bytes), seconds: 0., texture: None, loading: true,
+                });
                 let _ = self.jobs.send(i.clone());
             }
         }
         gallery::grid(ui, &list, |ui, i| {
-            let (seconds, tex) = self.cache.get(&i.path).unwrap();
-            let sec = *seconds;
+            let entry = &self.cache[&i.path];
+            let sec = entry.seconds;
+            let tex = &entry.texture;
             let (rect, click) = gallery::preview(ui);
             ui.painter().rect_filled(rect, 8, Color::BLACK);
             if let Some(t) = tex {
@@ -1257,11 +1252,14 @@ impl App {
                 }
             }
             use gallery::Action;
-            let banner = if self.cfg.show_game_artwork && ui.is_rect_visible(rect.expand(70.)) {
-                self.request_art(&i.game,false,true);
-                self.art.texture(&i.game,art::BANNER)
+            if ui.is_rect_visible(rect.expand(70.)) {
+                self.request_art(&i.game, false, self.cfg.show_game_artwork);
+            }
+            let icon = self.art.texture(&i.game, art::ICON);
+            let banner = if self.cfg.show_game_artwork {
+                self.art.texture(&i.game, art::BANNER)
             } else { None };
-            match gallery::footer(ui, &i.game, &format!("{}\n{:.2} MB",clip_timestamp(i.date),i.bytes as f64 / 1e6), i.tab == 3, banner) {
+            match gallery::footer(ui, &i.game, &format!("{}\n{:.2} MB",clip_timestamp(i.date),i.bytes as f64 / 1e6), i.tab == 3, banner, icon) {
                 Some(Action::Filter) => self.filter = i.game.clone(),
                 Some(Action::Trim) => { self.player.open(ui.ctx(), i.clone(), sec, false); self.player.edit = self.cfg.export_edit.clone(); },
                 Some(Action::Locate) => {

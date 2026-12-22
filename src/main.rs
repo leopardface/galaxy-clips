@@ -2,6 +2,8 @@
 mod editor;
 #[cfg(any(windows, test))]
 mod gallery;
+#[cfg(any(windows, test))]
+mod thumbnails;
 mod legacy;
 #[cfg(any(windows, test))]
 mod player;
@@ -284,7 +286,10 @@ fn archive(root: &Path, i: &Item) -> Res<()> {
     if path.exists() {
         return Err("Recovery destination exists".into());
     }
-    fs::rename(&i.path, path).map_err(err)
+    fs::rename(&i.path, path).map_err(err)?;
+    #[cfg(windows)]
+    thumbnails::remove(i);
+    Ok(())
 }
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
